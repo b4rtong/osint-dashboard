@@ -389,29 +389,53 @@ def render_economic_risk_tab(
     # --- Live Insider Threat & Economic Espionage Trigger Feed ---
     st.markdown("#### Workforce Stressors & Economic Espionage Enforcement Telemetry")
     if not f_triggers.empty:
+        # Combine article_url and source_domain into a single clickable link using a URL fragment
+        f_triggers = f_triggers.copy()
+        f_triggers["source_link"] = (
+            f_triggers["article_url"].str.strip()
+            + "#"
+            + f_triggers["source_domain"].str.strip()
+        )
+
         t_left, t_right = st.columns(2)
         with t_left:
             st.markdown("**Organizational & Workforce Stressors (Layoffs / Restructuring)**")
             stress_df = f_triggers[
                 f_triggers["signal_category"] == "Workforce Stress & Restructuring"
-            ][["tech_sector", "title", "source_domain", "article_url"]]
+            ][["tech_sector", "title", "source_link"]]
             st.dataframe(
                 stress_df,
                 use_container_width=True,
                 hide_index=True,
-                column_config={"article_url": st.column_config.LinkColumn("Source")},
+                column_order=["title", "source_link"],
+                column_config={
+                    "tech_sector": st.column_config.TextColumn("Technology Sector"),
+                    "title": st.column_config.TextColumn("Headline"),
+                    "source_link": st.column_config.LinkColumn(
+                        "Source",
+                        display_text=r"#(.*)$",
+                    ),
+                },
             )
 
         with t_right:
             st.markdown("**Trade Secret Theft & Economic Espionage Enforcement**")
             esp_df = f_triggers[
                 f_triggers["signal_category"] == "Trade Secret & Espionage Enforcement"
-            ][["tech_sector", "title", "source_domain", "article_url"]]
+            ][["tech_sector", "title", "source_link"]]
             st.dataframe(
                 esp_df,
                 use_container_width=True,
                 hide_index=True,
-                column_config={"article_url": st.column_config.LinkColumn("Source")},
+                column_order=["title", "source_link"],
+                column_config={
+                    "tech_sector": st.column_config.TextColumn("Technology Sector"),
+                    "title": st.column_config.TextColumn("Headline"),
+                    "source_link": st.column_config.LinkColumn(
+                        "Source",
+                        display_text=r"#(.*)$",
+                    ),
+                },
             )
     else:
         st.info("No news trigger signals match current filters.")
