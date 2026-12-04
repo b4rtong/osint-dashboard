@@ -230,10 +230,61 @@ def render_economic_risk_tab(
 
     f_triggers = triggers_df.copy()
     if not f_triggers.empty:
-        f_triggers = f_triggers[f_triggers["tech_sector"].isin(selected_sectors)]
-        if econ_keyword:
-            mask = f_triggers["title"].str.contains(econ_keyword, case=False, na=False)
-            f_triggers = f_triggers[mask]
+        f_triggers = f_triggers.copy()
+        if "source_count" not in f_triggers.columns:
+            f_triggers["source_count"] = 1
+
+        f_triggers["source_link"] = (
+            f_triggers["article_url"].str.strip()
+            + "#"
+            + f_triggers["source_domain"].str.strip()
+        )
+        f_triggers = f_triggers.sort_values(
+            by=["source_count", "published_utc"], ascending=[False, False]
+        )
+
+        t_left, t_right = st.columns(2)
+        with t_left:
+            st.markdown("**Organizational & Workforce Stressors (Layoffs / Restructuring)**")
+            stress_df = f_triggers[
+                f_triggers["signal_category"] == "Workforce Stress & Restructuring"
+            ][["tech_sector", "title", "source_count", "source_link"]]
+            st.dataframe(
+                stress_df,
+                use_container_width=True,
+                hide_index=True,
+                column_order=["title", "source_count", "source_link"],
+                column_config={
+                    "tech_sector": st.column_config.TextColumn("Technology Sector"),
+                    "title": st.column_config.TextColumn("Headline"),
+                    "source_count": st.column_config.NumberColumn("# of Sources", format="%d"),
+                    "source_link": st.column_config.LinkColumn(
+                        "Source",
+                        display_text=r"#(.*)$",
+                    ),
+                },
+            )
+
+        with t_right:
+            st.markdown("**Trade Secret Theft & Economic Espionage Enforcement**")
+            esp_df = f_triggers[
+                f_triggers["signal_category"] == "Trade Secret & Espionage Enforcement"
+            ][["tech_sector", "title", "source_count", "source_link"]]
+            st.dataframe(
+                esp_df,
+                use_container_width=True,
+                hide_index=True,
+                column_order=["title", "source_count", "source_link"],
+                column_config={
+                    "tech_sector": st.column_config.TextColumn("Technology Sector"),
+                    "title": st.column_config.TextColumn("Headline"),
+                    "source_count": st.column_config.NumberColumn("# of Sources", format="%d"),
+                    "source_link": st.column_config.LinkColumn(
+                        "Source",
+                        display_text=r"#(.*)$",
+                    ),
+                },
+            )
 
     # --- KPI Strip ---
     k1, k2, k3, k4 = st.columns(4)
@@ -446,7 +497,7 @@ def main() -> None:
 
     kev_df = load_table("vulnerabilities", "date_added DESC, cve_id DESC")
     targets_df = load_table("economic_targets", "award_amount DESC")
-    triggers_df = load_table("insider_risk_triggers", "published_utc DESC")
+    triggers_df = load_table("insider_risk_triggers", "source_count DESC, published_utc DESC")
 
     sync_times = []
     for df in (kev_df, targets_df, triggers_df):
