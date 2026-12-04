@@ -285,11 +285,11 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
     queries = [
         (
             "Workforce Stress & Restructuring",
-            '("mass layoffs" OR "workforce reduction" OR "restructuring") AND ("semiconductor" OR "artificial intelligence" OR "aerospace" OR "biotech" OR "defense") sourcelang:english',
+            '("mass layoffs" OR "workforce reduction" OR "layoffs" OR "restructuring") (semiconductor OR "artificial intelligence" OR aerospace OR biotech OR defense) sourcelang:english',
         ),
         (
             "Trade Secret & Espionage Enforcement",
-            '("trade secrets" OR "economic espionage" OR "insider threat" OR "export control") AND ("indicted" OR "charged" OR "stolen" OR "exfiltration") sourcelang:english',
+            '("trade secrets" OR "economic espionage" OR "insider threat" OR "export control") (indicted OR charged OR stolen OR exfiltration OR guilty) sourcelang:english',
         ),
     ]
 
@@ -307,7 +307,10 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
             }
 
     new_rows = []
-    for category, query_str in queries:
+    for idx, (category, query_str) in enumerate(queries):
+        if idx > 0:
+            time.sleep(6)  # GDELT enforces a strict 1-request-per-5-seconds limit
+
         params = {
             "query": query_str,
             "mode": "ArtList",
@@ -321,46 +324,16 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
             resp = requests.get(
                 GDELT_DOC_URL,
                 params=params,
-                headers={"User-Agent": "OSINT-Dashboard-Portfolio/1.0"},
+                headers={"User-Agent": "Mozilla/5.0 (OSINT-Dashboard-Portfolio/1.0)"},
                 timeout=30,
             )
-            resp.raise_for_status()
-            articles = resp.json().get("articles", [])
+            if resp.status_code != 200 or not resp.text.strip().startswith("{"):
+                print(f"GDELT non-JSON response for '{category}' (status {resp.status_code}): {resp.text[:200]}")
+            else:
+                articles = resp.json().get("articles", [])
+                print(f"GDELT fetched {len(articles)} articles for '{category}'.")
         except Exception as exc:
             print(f"GDELT fetch warning for '{category}': {exc}")
-
-        time.sleep(2)  # Prevent GDELT rate-limiting between back-to-back queries
-
-        for art in articles:
-            url = art.get("url", "").strip()
-            title = " ".join(art.get("title", "").split())
-            if not url or not title:
-                continue
-
-            norm = normalize_headline(title)
-            if norm in seen_map:
-                # Only increment if this is a distinct outlet URL we haven't counted yet
-                if url != seen_map[norm]["url"]:
-                    seen_map[norm]["increment"] += 1
-                continue
-
-            domain = art.get("domain", "Unknown").strip()
-            pub_date = art.get("seendate", "").strip()
-            sector = classify_tech_sector(title)
-
-            seen_map[norm] = {"url": url, "count": 1, "increment": 0}
-            new_rows.append(
-                [
-                    url,
-                    category,
-                    sector,
-                    title,
-                    domain,
-                    1,
-                    pub_date,
-                    now_utc,
-                ]
-            )
 
     # Sync any incremented source counts back into new_rows or existing SQLite rows
     for norm, meta in seen_map.items():
