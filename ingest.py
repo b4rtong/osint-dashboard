@@ -65,12 +65,15 @@ def init_db(conn: sqlite3.Connection) -> None:
             tech_sector TEXT NOT NULL,
             title TEXT NOT NULL,
             source_domain TEXT,
+            source_count INTEGER NOT NULL DEFAULT 1,
             published_utc TEXT,
             last_updated_utc TEXT NOT NULL
         );
 
         CREATE INDEX IF NOT EXISTS idx_trigger_category ON insider_risk_triggers(signal_category);
         """
+
+        
     )
     conn.commit()
 
@@ -264,6 +267,7 @@ def ingest_economic_targets(conn: sqlite3.Connection, now_utc: str) -> int:
     conn.commit()
     return len(rows)
 
+
 def normalize_headline(title: str) -> str:
     """Lowercase, strip punctuation, and collapse whitespace to catch syndicated reprints."""
     cleaned = re.sub(r"[^a-z0-9\s]", "", title.lower())
@@ -283,11 +287,20 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
         ),
     ]
 
-    # Pre-load normalized titles already in SQLite so cross-day runs don't re-insert syndicated reprints
-    existing_rows = conn.execute("SELECT title FROM insider_risk_triggers;").fetchall()
-    seen_titles = {normalize_headline(r[0]) for r in existing_rows if r[0]}
+    # Map existing normalized headlines to their primary URL and current source_count
+    existing_rows = conn.execute(
+        "SELECT article_url, title, source_count FROM insider_risk_triggers;"
+    ).fetchall()
+    seen_map: dict[str, dict] = {}
+    for url, title, count in existing_rows:
+        if title:
+            seen_map[normalize_headline(title)] = {
+                "url": url,
+                "count": count or 1,
+                "increment": 0,
+            }
 
-    rows = []
+    new_rows = []
     for category, query_str in queries:
         params = {
             "query": query_str,
@@ -310,44 +323,70 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
                 continue
 
             norm = normalize_headline(title)
-            if norm in seen_titles:
+            if norm in seen_map:
+                # Only increment if this is a distinct outlet URL we haven't counted yet
+                if url != seen_map[norm]["url"]:
+                    seen_map[norm]["increment"] += 1
                 continue
-            seen_titles.add(norm)
 
             domain = art.get("domain", "Unknown").strip()
             pub_date = art.get("seendate", "").strip()
             sector = classify_tech_sector(title)
 
-            rows.append(
-                (
+            seen_map[norm] = {"url": url, "count": 1, "increment": 0}
+            new_rows.append(
+                [
                     url,
                     category,
                     sector,
                     title,
                     domain,
+                    1,
                     pub_date,
                     now_utc,
-                )
+                ]
             )
 
-    conn.executemany(
-        """
-        INSERT INTO insider_risk_triggers (
-            article_url, signal_category, tech_sector, title,
-            source_domain, published_utc, last_updated_utc
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(article_url) DO UPDATE SET
-            signal_category = excluded.signal_category,
-            tech_sector = excluded.tech_sector,
-            title = excluded.title,
-            source_domain = excluded.source_domain,
-            published_utc = excluded.published_utc,
-            last_updated_utc = excluded.last_updated_utc;
-        """,
-        rows,
-    )
+    # Sync any incremented source counts back into new_rows or existing SQLite rows
+    for norm, meta in seen_map.items():
+        if meta["increment"] > 0:
+            updated = False
+            for row in new_rows:
+                if row[0] == meta["url"]:
+                    row[5] += meta["increment"]
+                    updated = True
+                    break
+            if not updated:
+                conn.execute(
+                    """
+                    UPDATE insider_risk_triggers
+                    SET source_count = source_count + ?, last_updated_utc = ?
+                    WHERE article_url = ?;
+                    """,
+                    (meta["increment"], now_utc, meta["url"]),
+                )
+
+    if new_rows:
+        conn.executemany(
+            """
+            INSERT INTO insider_risk_triggers (
+                article_url, signal_category, tech_sector, title,
+                source_domain, source_count, published_utc, last_updated_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(article_url) DO UPDATE SET
+                signal_category = excluded.signal_category,
+                tech_sector = excluded.tech_sector,
+                title = excluded.title,
+                source_domain = excluded.source_domain,
+                source_count = excluded.source_count,
+                published_utc = excluded.published_utc,
+                last_updated_utc = excluded.last_updated_utc;
+            """,
+            new_rows,
+        )
+
     conn.commit()
-    return len(rows)
+    return len(new_rows)
 
 
 def main() -> None:
