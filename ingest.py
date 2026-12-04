@@ -21,7 +21,8 @@ TECH_SECTORS = {
 
 def init_db(conn: sqlite3.Connection) -> None:
     """Create normalized tables and indexes across Cyber KEV and Economic/Insider Risk layers."""
-    conn.executescript(
+    conn.executescript( 
+
         """
         -- Layer 1: Cyber & Vulnerability Triage (Existing Tab 1)
         CREATE TABLE IF NOT EXISTS vulnerabilities (
@@ -72,9 +73,13 @@ def init_db(conn: sqlite3.Connection) -> None:
 
         CREATE INDEX IF NOT EXISTS idx_trigger_category ON insider_risk_triggers(signal_category);
         """
-
-        
+      
     )
+    # Auto-migrate existing databases created prior to adding source_count
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(insider_risk_triggers);").fetchall()}
+    if "source_count" not in cols:
+        conn.execute("ALTER TABLE insider_risk_triggers ADD COLUMN source_count INTEGER NOT NULL DEFAULT 1;")
+        conn.commit()
     conn.commit()
 
 
