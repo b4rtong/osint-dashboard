@@ -322,24 +322,41 @@ def render_economic_risk_tab(
             if not f_triggers.empty
             else ""
         )
-        kev_vendors = (
-            set(kev_df["vendor_project"].str.lower().tolist()) if not kev_df.empty else set()
+
+        # Pre-sort KEV records newest-first so any matched CVE link points to the most recent vulnerability
+        kev_sorted = (
+            kev_df.sort_values(by=["date_added", "cve_id"], ascending=False)
+            if not kev_df.empty
+            else pd.DataFrame()
         )
 
-        def check_convergence(name: str) -> str:
+        def evaluate_convergence(name: str) -> tuple[str, str]:
             token = name.split()[0].lower().strip(",.")
             if len(token) < 4:
-                return "Baseline Target Exposure"
+                return "Baseline Target Exposure", ""
+
             hits = []
+            matched_cve_url = ""
+
             if token in trigger_blob:
                 hits.append("News/Stress Signal Hit")
-            if any(token in v for v in kev_vendors):
-                hits.append("CISA KEV Vendor Overlap")
-            return " + ".join(hits) if hits else "High-Value Contract Exposure"
 
-        company_summary["Convergence Signal"] = company_summary["recipient_name"].apply(
-            check_convergence
-        )
+            if not kev_sorted.empty:
+                vendor_matches = kev_sorted[
+                    kev_sorted["vendor_project"].str.lower().str.contains(token, regex=False, na=False)
+                ]
+                if not vendor_matches.empty:
+                    latest_cve = vendor_matches.iloc[0]["cve_id"]
+                    total_cves = len(vendor_matches)
+                    hits.append(f"CISA KEV ({latest_cve}, +{total_cves - 1} more)" if total_cves > 1 else f"CISA KEV ({latest_cve})")
+                    matched_cve_url = f"https://nvd.nist.gov/vuln/detail/{latest_cve}"
+
+            signal_label = " + ".join(hits) if hits else "High-Value Contract Exposure"
+            return signal_label, matched_cve_url
+
+        convergence_results = company_summary["recipient_name"].apply(evaluate_convergence)
+        company_summary["Convergence Signal"] = [res[0] for res in convergence_results]
+        company_summary["Matched CVE Link"] = [res[1] for res in convergence_results]
         company_summary["Obligations ($M)"] = (
             company_summary["total_obligations"] / 1e6
         ).map(lambda x: f"${x:,.1f}M")
@@ -352,9 +369,20 @@ def render_economic_risk_tab(
                 "Obligations ($M)",
                 "primary_agency",
                 "Convergence Signal",
+                "Matched CVE Link",
             ]
         ]
-        st.dataframe(display_targets, use_container_width=True, hide_index=True)
+        st.dataframe(
+            display_targets,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Matched CVE Link": st.column_config.LinkColumn(
+                    "Matched CVE",
+                    display_text=r"https://nvd\.nist\.gov/vuln/detail/(CVE-\d+-\d+)",
+                )
+            },
+        )
 
     st.divider()
 
