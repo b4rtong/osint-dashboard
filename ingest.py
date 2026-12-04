@@ -1,19 +1,19 @@
-import sqlite3
-import requests
 import re
-import time
+import sqlite3
+import urllib.parse
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
+import requests
 
 CISA_KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 USASPENDING_URL = "https://api.usaspending.gov/api/v2/search/spending_by_award/"
-GDELT_DOC_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
+GOOGLE_NEWS_RSS_URL = "https://news.google.com/rss/search"
 DB_PATH = Path("data/threat_intel.db")
 
-# Emerging technology sectors tracked for foreign intelligence & insider collection interest
 TECH_SECTORS = {
-    "Artificial Intelligence & Autonomy": ["artificial intelligence", "machine learning", "autonomous", "neural"],
-    "Semiconductors & Microelectronics": ["semiconductor", "microelectronics", "foundry", "integrated circuit", "wafer"],
+    "Artificial Intelligence & Autonomy": ["artificial intelligence", "machine learning", "autonomous", "neural", "ai "],
+    "Semiconductors & Microelectronics": ["semiconductor", "microelectronics", "foundry", "integrated circuit", "wafer", "chip"],
     "Quantum & Advanced Computing": ["quantum", "supercomputing", "cryptographic", "photonics"],
     "Biotech & Life Sciences": ["biotech", "genomic", "pharmaceutical", "biodefense", "mrna"],
     "Aerospace & Defense Systems": ["aerospace", "hypersonic", "satellite", "propulsion", "radar", "defense"],
@@ -21,11 +21,9 @@ TECH_SECTORS = {
 
 
 def init_db(conn: sqlite3.Connection) -> None:
-    """Create normalized tables and indexes across Cyber KEV and Economic/Insider Risk layers."""
-    conn.executescript( 
-
+    """Create normalized tables and auto-migrate existing schemas."""
+    conn.executescript(
         """
-        -- Layer 1: Cyber & Vulnerability Triage (Existing Tab 1)
         CREATE TABLE IF NOT EXISTS vulnerabilities (
             cve_id TEXT PRIMARY KEY,
             vendor_project TEXT NOT NULL,
@@ -44,7 +42,6 @@ def init_db(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_date_added ON vulnerabilities(date_added);
         CREATE INDEX IF NOT EXISTS idx_priority ON vulnerabilities(triage_priority);
 
-        -- Layer 2A: High-Value Corporate & Dual-Use Targets (USAspending.gov)
         CREATE TABLE IF NOT EXISTS economic_targets (
             award_id TEXT PRIMARY KEY,
             recipient_name TEXT NOT NULL,
@@ -60,7 +57,6 @@ def init_db(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_target_recipient ON economic_targets(recipient_name);
         CREATE INDEX IF NOT EXISTS idx_target_sector ON economic_targets(tech_sector);
 
-        -- Layer 2B: Workforce Stressors & Espionage Enforcement Signals (GDELT)
         CREATE TABLE IF NOT EXISTS insider_risk_triggers (
             article_url TEXT PRIMARY KEY,
             signal_category TEXT NOT NULL,
@@ -74,14 +70,20 @@ def init_db(conn: sqlite3.Connection) -> None:
 
         CREATE INDEX IF NOT EXISTS idx_trigger_category ON insider_risk_triggers(signal_category);
         """
-      
     )
-    # Auto-migrate existing databases created prior to adding source_count
+
     cols = {row[1] for row in conn.execute("PRAGMA table_info(insider_risk_triggers);").fetchall()}
     if "source_count" not in cols:
         conn.execute("ALTER TABLE insider_risk_triggers ADD COLUMN source_count INTEGER NOT NULL DEFAULT 1;")
-        conn.commit()
+
     conn.commit()
+
+
+def normalize_headline(title: str) -> str:
+    """Strip trailing outlet suffix, punctuation, and extra whitespace to catch syndicated reprints."""
+    base_title = title.rsplit(" - ", 1)[0]
+    cleaned = re.sub(r"[^a-z0-9\s]", "", base_title.lower())
+    return " ".join(cleaned.split())
 
 
 def classify_kev_priority(ransomware_use: str, date_added: str) -> str:
@@ -104,7 +106,7 @@ def classify_kev_priority(ransomware_use: str, date_added: str) -> str:
 
 def classify_tech_sector(text: str) -> str:
     """Map unstructured contract or news text to an emerging technology vertical."""
-    lowered = text.lower()
+    lowered = f" {text.lower()} "
     for sector, keywords in TECH_SECTORS.items():
         if any(kw in lowered for kw in keywords):
             return sector
@@ -274,26 +276,19 @@ def ingest_economic_targets(conn: sqlite3.Connection, now_utc: str) -> int:
     return len(rows)
 
 
-def normalize_headline(title: str) -> str:
-    """Lowercase, strip punctuation, and collapse whitespace to catch syndicated reprints."""
-    cleaned = re.sub(r"[^a-z0-9\s]", "", title.lower())
-    return " ".join(cleaned.split())
-
-
 def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
-    """Query GDELT 2.0 Doc API for workforce stress/layoff spikes and trade-secret/espionage cases."""
+    """Query Google News RSS for workforce stress/layoff spikes and trade-secret/espionage cases."""
     queries = [
         (
             "Workforce Stress & Restructuring",
-            '("mass layoffs" OR "workforce reduction" OR "layoffs" OR "restructuring") (semiconductor OR "artificial intelligence" OR aerospace OR biotech OR defense) sourcelang:english',
+            '(layoffs OR "workforce reduction" OR restructuring) (semiconductor OR "artificial intelligence" OR aerospace OR biotech OR defense)',
         ),
         (
             "Trade Secret & Espionage Enforcement",
-            '("trade secrets" OR "economic espionage" OR "insider threat" OR "export control") (indicted OR charged OR stolen OR exfiltration OR guilty) sourcelang:english',
+            '("trade secrets" OR "economic espionage" OR "insider threat" OR "export control") (indicted OR charged OR stolen OR guilty)',
         ),
     ]
 
-    # Map existing normalized headlines to their primary URL and current source_count
     existing_rows = conn.execute(
         "SELECT article_url, title, source_count FROM insider_risk_triggers;"
     ).fetchall()
@@ -307,35 +302,68 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
             }
 
     new_rows = []
-    for idx, (category, query_str) in enumerate(queries):
-        if idx > 0:
-            time.sleep(6)  # GDELT enforces a strict 1-request-per-5-seconds limit
+    for category, query_str in queries:
+        encoded_q = urllib.parse.quote(query_str)
+        rss_url = f"{GOOGLE_NEWS_RSS_URL}?q={encoded_q}&hl=en-US&gl=US&ceid=US:en"
 
-        params = {
-            "query": query_str,
-            "mode": "ArtList",
-            "maxrecords": 40,
-            "format": "json",
-            "sort": "DateDesc",
-            "timespan": "30d",
-        }
-        articles = []
         try:
             resp = requests.get(
-                GDELT_DOC_URL,
-                params=params,
-                headers={"User-Agent": "Mozilla/5.0 (OSINT-Dashboard-Portfolio/1.0)"},
+                rss_url,
+                headers={"User-Agent": "Mozilla/5.0 (OSINT-Dashboard/1.0)"},
                 timeout=30,
             )
-            if resp.status_code != 200 or not resp.text.strip().startswith("{"):
-                print(f"GDELT non-JSON response for '{category}' (status {resp.status_code}): {resp.text[:200]}")
-            else:
-                articles = resp.json().get("articles", [])
-                print(f"GDELT fetched {len(articles)} articles for '{category}'.")
+            resp.raise_for_status()
+            root = ET.fromstring(resp.content)
+            items = root.findall(".//item")
+            print(f"Google News RSS fetched {len(items)} items for '{category}'.")
         except Exception as exc:
-            print(f"GDELT fetch warning for '{category}': {exc}")
+            print(f"Google News RSS error for '{category}': {exc}")
+            items = []
 
-    # Sync any incremented source counts back into new_rows or existing SQLite rows
+        for item in items[:50]:
+            raw_title = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            pub_date = (item.findtext("pubDate") or "").strip()
+            source_el = item.find("source")
+            source_name = (source_el.text or "").strip() if source_el is not None else ""
+
+            if not raw_title or not link:
+                continue
+
+            # Google News titles end with " - Outlet Name"; split into clean headline + outlet
+            if " - " in raw_title:
+                clean_title, trailing_outlet = raw_title.rsplit(" - ", 1)
+                if not source_name:
+                    source_name = trailing_outlet.strip()
+            else:
+                clean_title = raw_title
+                if not source_name:
+                    source_name = "News Source"
+
+            norm = normalize_headline(clean_title)
+            if not norm:
+                continue
+
+            if norm in seen_map:
+                if link != seen_map[norm]["url"]:
+                    seen_map[norm]["increment"] += 1
+                continue
+
+            sector = classify_tech_sector(clean_title)
+            seen_map[norm] = {"url": link, "count": 1, "increment": 0}
+            new_rows.append(
+                [
+                    link,
+                    category,
+                    sector,
+                    clean_title.strip(),
+                    source_name,
+                    1,
+                    pub_date,
+                    now_utc,
+                ]
+            )
+
     for norm, meta in seen_map.items():
         if meta["increment"] > 0:
             updated = False
