@@ -1,5 +1,6 @@
 import sqlite3
 import requests
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -263,6 +264,11 @@ def ingest_economic_targets(conn: sqlite3.Connection, now_utc: str) -> int:
     conn.commit()
     return len(rows)
 
+def normalize_headline(title: str) -> str:
+    """Lowercase, strip punctuation, and collapse whitespace to catch syndicated reprints."""
+    cleaned = re.sub(r"[^a-z0-9\s]", "", title.lower())
+    return " ".join(cleaned.split())
+
 
 def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
     """Query GDELT 2.0 Doc API for workforce stress/layoff spikes and trade-secret/espionage cases."""
@@ -276,6 +282,10 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
             '("trade secrets" OR "economic espionage" OR "insider threat" OR "export control") AND ("indicted" OR "charged" OR "stolen" OR "exfiltration") sourcelang:english',
         ),
     ]
+
+    # Pre-load normalized titles already in SQLite so cross-day runs don't re-insert syndicated reprints
+    existing_rows = conn.execute("SELECT title FROM insider_risk_triggers;").fetchall()
+    seen_titles = {normalize_headline(r[0]) for r in existing_rows if r[0]}
 
     rows = []
     for category, query_str in queries:
@@ -298,6 +308,11 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
             title = " ".join(art.get("title", "").split())
             if not url or not title:
                 continue
+
+            norm = normalize_headline(title)
+            if norm in seen_titles:
+                continue
+            seen_titles.add(norm)
 
             domain = art.get("domain", "Unknown").strip()
             pub_date = art.get("seendate", "").strip()
