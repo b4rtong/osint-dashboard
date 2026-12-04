@@ -1,6 +1,7 @@
 import sqlite3
 import requests
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -313,13 +314,22 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
             "maxrecords": 40,
             "format": "json",
             "sort": "DateDesc",
+            "timespan": "30d",
         }
+        articles = []
         try:
-            resp = requests.get(GDELT_DOC_URL, params=params, timeout=30)
+            resp = requests.get(
+                GDELT_DOC_URL,
+                params=params,
+                headers={"User-Agent": "OSINT-Dashboard-Portfolio/1.0"},
+                timeout=30,
+            )
             resp.raise_for_status()
             articles = resp.json().get("articles", [])
-        except Exception:
-            articles = []
+        except Exception as exc:
+            print(f"GDELT fetch warning for '{category}': {exc}")
+
+        time.sleep(2)  # Prevent GDELT rate-limiting between back-to-back queries
 
         for art in articles:
             url = art.get("url", "").strip()
