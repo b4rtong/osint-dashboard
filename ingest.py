@@ -79,11 +79,48 @@ def init_db(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def normalize_headline(title: str) -> str:
-    """Strip trailing outlet suffix, punctuation, and extra whitespace to catch syndicated reprints."""
+STOP_WORDS = {
+    "a", "an", "the", "and", "or", "but", "if", "then", "else", "when",
+    "at", "by", "for", "with", "about", "against", "between", "into",
+    "through", "during", "before", "after", "above", "below", "to", "from",
+    "up", "down", "in", "out", "on", "off", "over", "under", "again",
+    "further", "then", "once", "here", "there", "all", "any", "both",
+    "each", "few", "more", "most", "other", "some", "such", "no", "nor",
+    "not", "only", "own", "same", "so", "than", "too", "very", "s", "t",
+    "can", "will", "just", "don", "should", "now", "is", "are", "was",
+    "were", "be", "been", "being", "have", "has", "had", "having", "do",
+    "does", "did", "doing", "says", "said", "calls", "new", "amid", "as",
+}
+
+
+def extract_content_tokens(title: str) -> set[str]:
+    """Strip outlet suffix, punctuation, and stop words to get core topic keywords."""
     base_title = title.rsplit(" - ", 1)[0]
-    cleaned = re.sub(r"[^a-z0-9\s]", "", base_title.lower())
-    return " ".join(cleaned.split())
+    words = re.findall(r"[a-z0-9]+", base_title.lower())
+    return {w for w in words if len(w) > 2 and w not in STOP_WORDS}
+
+
+def find_matching_story(
+    tokens: set[str],
+    category: str,
+    seen_stories: list[dict],
+    min_shared_words: int = 3,
+) -> dict | None:
+    """Return an existing story dict if it shares at least `min_shared_words` content tokens."""
+    if not tokens:
+        return None
+    best_match = None
+    best_overlap = 0
+    for story in seen_stories:
+        if story["category"] != category:
+            continue
+        overlap = len(tokens & story["tokens"])
+        # Require at least 3 shared content words (or 4 if both headlines are long)
+        threshold = 4 if (len(tokens) >= 8 and len(story["tokens"]) >= 8) else min_shared_words
+        if overlap >= threshold and overlap > best_overlap:
+            best_overlap = overlap
+            best_match = story
+    return best_match
 
 
 def classify_kev_priority(ransomware_use: str, date_added: str) -> str:
@@ -290,16 +327,20 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
     ]
 
     existing_rows = conn.execute(
-        "SELECT article_url, title, source_count FROM insider_risk_triggers;"
+        "SELECT article_url, signal_category, title, source_count FROM insider_risk_triggers;"
     ).fetchall()
-    seen_map: dict[str, dict] = {}
-    for url, title, count in existing_rows:
+    seen_stories: list[dict] = []
+    for url, cat, title, count in existing_rows:
         if title:
-            seen_map[normalize_headline(title)] = {
-                "url": url,
-                "count": count or 1,
-                "increment": 0,
-            }
+            seen_stories.append(
+                {
+                    "url": url,
+                    "category": cat,
+                    "tokens": extract_content_tokens(title),
+                    "count": count or 1,
+                    "increment": 0,
+                }
+            )
 
     new_rows = []
     for category, query_str in queries:
@@ -330,7 +371,6 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
             if not raw_title or not link:
                 continue
 
-            # Google News titles end with " - Outlet Name"; split into clean headline + outlet
             if " - " in raw_title:
                 clean_title, trailing_outlet = raw_title.rsplit(" - ", 1)
                 if not source_name:
@@ -340,17 +380,25 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
                 if not source_name:
                     source_name = "News Source"
 
-            norm = normalize_headline(clean_title)
-            if not norm:
+            tokens = extract_content_tokens(clean_title)
+            if not tokens:
                 continue
 
-            if norm in seen_map:
-                if link != seen_map[norm]["url"]:
-                    seen_map[norm]["increment"] += 1
+            matched = find_matching_story(tokens, category, seen_stories, min_shared_words=3)
+            if matched is not None:
+                if link != matched["url"]:
+                    matched["increment"] += 1
                 continue
 
             sector = classify_tech_sector(clean_title)
-            seen_map[norm] = {"url": link, "count": 1, "increment": 0}
+            story_entry = {
+                "url": link,
+                "category": category,
+                "tokens": tokens,
+                "count": 1,
+                "increment": 0,
+            }
+            seen_stories.append(story_entry)
             new_rows.append(
                 [
                     link,
@@ -364,12 +412,12 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
                 ]
             )
 
-    for norm, meta in seen_map.items():
-        if meta["increment"] > 0:
+    for story in seen_stories:
+        if story["increment"] > 0:
             updated = False
             for row in new_rows:
-                if row[0] == meta["url"]:
-                    row[5] += meta["increment"]
+                if row[0] == story["url"]:
+                    row[5] += story["increment"]
                     updated = True
                     break
             if not updated:
@@ -379,7 +427,7 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
                     SET source_count = source_count + ?, last_updated_utc = ?
                     WHERE article_url = ?;
                     """,
-                    (meta["increment"], now_utc, meta["url"]),
+                    (story["increment"], now_utc, story["url"]),
                 )
 
     if new_rows:
