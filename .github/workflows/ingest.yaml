@@ -2,7 +2,7 @@ name: Daily OSINT Feed Ingestion
 
 on:
   schedule:
-    - cron: "0 12 * * *" # Runs daily at 12:00 UTC (6:00 AM CST)
+    - cron: "23 11 * * *" # Runs daily at 11:23 UTC (5:23 AM CST)
   workflow_dispatch:       # Allows manual trigger from GitHub UI
 
 permissions:
@@ -26,10 +26,9 @@ jobs:
       - name: Run ingestion pipeline
         run: python ingest.py
 
-      - name: Commit updated SQLite database
+      - name: Commit and push updated SQLite database
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
           git add data/threat_intel.db
-          git diff --staged --quiet || git commit -m "chore: update OSINT threat database"
-          git push
+          git diff --staged --quiet || (git commit -m "chore: automated daily OSINT feed sync" && git push)

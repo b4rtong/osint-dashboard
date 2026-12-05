@@ -109,7 +109,7 @@ def render_cyber_tab(df: pd.DataFrame) -> None:
             .rename_axis("Priority Tier")
             .reset_index(name="Count")
         )
-        st.bar_chart(priority_counts, x="Priority Tier", y="Count", use_container_width=True)
+        st.bar_chart(priority_counts, x="Priority Tier", y="Count", width="stretch")
         st.caption(
             "Source: CISA Known Exploited Vulnerabilities (KEV) Catalog (cisa.gov) • "
             "Derived via deterministic age & ransomware triage logic"
@@ -124,7 +124,7 @@ def render_cyber_tab(df: pd.DataFrame) -> None:
             .rename_axis("Vendor")
             .reset_index(name="Vulnerabilities")
         )
-        st.bar_chart(top_vendors, x="Vendor", y="Vulnerabilities", use_container_width=True)
+        st.bar_chart(top_vendors, x="Vendor", y="Vulnerabilities", width="stretch")
         st.caption("Source: CISA Known Exploited Vulnerabilities (KEV) Catalog (cisa.gov)")
 
     st.divider()
@@ -141,7 +141,7 @@ def render_cyber_tab(df: pd.DataFrame) -> None:
         "due_date",
         "known_ransomware_use",
     ]
-    st.dataframe(filtered[display_cols], use_container_width=True, hide_index=True)
+    st.dataframe(filtered[display_cols], width="stretch", hide_index=True)
     st.caption(
         "Source: CISA Known Exploited Vulnerabilities (KEV) Catalog (cisa.gov) • "
         "Select any CVE in the drill-down below for NIST NVD & remediation details"
@@ -287,9 +287,9 @@ def render_economic_risk_tab(
         st.markdown("#### Top 10 Most Lucrative Prime Targets (Federal R&D / Defense)")
         if not f_targets.empty:
             top_companies = (
-                f_targets.groupby("recipient_name", as_index=False)["award_amount"]
-                .sum()
-                .sort_values("award_amount", ascending=False)
+                f_targets.groupby("recipient_name", as_index=False)
+                .agg({"award_amount": "sum"})
+                .sort_values(by="award_amount", ascending=False)
                 .head(10)
             )
             top_companies["Obligations ($M)"] = (top_companies["award_amount"] / 1e6).round(1)
@@ -297,7 +297,7 @@ def render_economic_risk_tab(
                 top_companies,
                 x="recipient_name",
                 y="Obligations ($M)",
-                use_container_width=True,
+                width="stretch",
             )
             st.caption(
                 "Source: USAspending.gov Award Search API (api.usaspending.gov) • "
@@ -310,9 +310,9 @@ def render_economic_risk_tab(
         st.markdown("#### Emerging Technologies Driving Collection Interest")
         if not f_targets.empty:
             sector_obligations = (
-                f_targets.groupby("tech_sector", as_index=False)["award_amount"]
-                .sum()
-                .sort_values("award_amount", ascending=False)
+                f_targets.groupby("tech_sector", as_index=False)
+                .agg({"award_amount": "sum"})
+                .sort_values(by="award_amount", ascending=False)
             )
             sector_obligations["Obligations ($M)"] = (
                 sector_obligations["award_amount"] / 1e6
@@ -321,7 +321,7 @@ def render_economic_risk_tab(
                 sector_obligations,
                 x="tech_sector",
                 y="Obligations ($M)",
-                use_container_width=True,
+                width="stretch",
             )
             st.caption(
                 "Source: USAspending.gov Award Search API (api.usaspending.gov) • "
@@ -409,7 +409,7 @@ def render_economic_risk_tab(
         ]
         st.dataframe(
             display_targets,
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
             column_config={
                 "targeting_risk_tier": st.column_config.TextColumn("Risk Tier"),
@@ -455,7 +455,7 @@ def render_economic_risk_tab(
             ][["tech_sector", "title", "source_count", "source_link"]]
             st.dataframe(
                 stress_df,
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
                 column_order=["title", "source_count", "source_link"],
                 column_config={
@@ -480,7 +480,7 @@ def render_economic_risk_tab(
             ][["tech_sector", "title", "source_count", "source_link"]]
             st.dataframe(
                 esp_df,
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
                 column_order=["title", "source_count", "source_link"],
                 column_config={
