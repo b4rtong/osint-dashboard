@@ -102,6 +102,10 @@ def render_cyber_tab(df: pd.DataFrame) -> None:
             .reset_index(name="Count")
         )
         st.bar_chart(priority_counts, x="Priority Tier", y="Count", use_container_width=True)
+        st.caption(
+            "Source: CISA Known Exploited Vulnerabilities (KEV) Catalog (cisa.gov) • "
+            "Derived via deterministic age & ransomware triage logic"
+        )
 
     with chart_right:
         st.markdown("#### Top 10 Affected Vendors")
@@ -113,10 +117,15 @@ def render_cyber_tab(df: pd.DataFrame) -> None:
             .reset_index(name="Vulnerabilities")
         )
         st.bar_chart(top_vendors, x="Vendor", y="Vulnerabilities", use_container_width=True)
+        st.caption("Source: CISA Known Exploited Vulnerabilities (KEV) Catalog (cisa.gov)")
 
     st.divider()
 
     st.markdown("#### Prioritized Vulnerability Queue")
+    st.caption(
+        "Source: CISA Known Exploited Vulnerabilities (KEV) Catalog (cisa.gov) • "
+        "Click any CVE in the drill-down below for NIST NVD & remediation details"
+    )
     display_cols = [
         "triage_priority",
         "cve_id",
@@ -155,8 +164,8 @@ def render_economic_risk_tab(
 ) -> None:
     st.subheader("Strategic Insider Threat & Economic Espionage Risk Model")
     st.caption(
-        "Fusing high-value federal R&D/defense contract exposure (USAspending.gov) with emerging technology vectors, "
-        "workforce stress indicators, and trade-secret enforcement telemetry (GDELT)."
+        f"**Last Automated Multi-Source Sync (UTC):** `{last_sync}` | "
+        "**Feeds:** CISA KEV • USAspending.gov • Google News RSS"
     )
 
     if targets_df.empty and triggers_df.empty:
@@ -315,6 +324,7 @@ def render_economic_risk_tab(
     # --- Visual Analytics: Top 10 Most Lucrative Targets & Emerging Tech Concentration ---
     col_left, col_right = st.columns(2)
 
+
     with col_left:
         st.markdown("#### Top 10 Most Lucrative Prime Targets (Federal R&D / Defense)")
         if not f_targets.empty:
@@ -330,6 +340,10 @@ def render_economic_risk_tab(
                 x="recipient_name",
                 y="Obligations ($M)",
                 use_container_width=True,
+            )
+            st.caption(
+                "Source: USAspending.gov Award Search API (api.usaspending.gov) • "
+                "Federal prime R&D & defense contracts (FY2025–FY2026)"
             )
         else:
             st.info("No target awards match current filters.")
@@ -351,11 +365,22 @@ def render_economic_risk_tab(
                 y="Obligations ($M)",
                 use_container_width=True,
             )
+            st.caption(
+                "Source: USAspending.gov Award Search API (api.usaspending.gov) • "
+                "Classified by emerging technology vertical"
+            )
+        else:
+            st.info("No target awards match current filters.")
+
 
     st.divider()
 
     # --- Cross-Thread Correlation Check ---
     st.markdown("#### Cross-Thread Convergence Matrix (High-Value Targets vs. External Risk Signals)")
+    st.caption(
+            "Sources: Fused telemetry from USAspending.gov (Contract Obligations), "
+            "Google News RSS (Workforce & Espionage Signals), and CISA KEV / NIST NVD (Exploited CVEs)"
+        )
     if not f_targets.empty:
         company_summary = (
             f_targets.groupby(["recipient_name", "tech_sector", "targeting_risk_tier"], as_index=False)
@@ -468,7 +493,11 @@ def render_economic_risk_tab(
                     ),
                 },
             )
-
+            st.caption(
+                "Source: Google News RSS (news.google.com) • "
+                "Deduplicated via canonical token-overlap clustering"
+            )
+            
         with t_right:
             st.markdown("**Trade Secret Theft & Economic Espionage Enforcement**")
             esp_df = f_triggers[
@@ -487,6 +516,10 @@ def render_economic_risk_tab(
                         display_text=r"#(.*)$",
                     ),
                 },
+            )
+            st.caption(
+                "Source: Google News RSS (news.google.com) • "
+                "Deduplicated via content-token overlap clustering"
             )
     else:
         st.info("No news trigger signals match current filters.")
