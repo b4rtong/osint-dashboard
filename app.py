@@ -23,7 +23,15 @@ def load_table(table_name: str, order_by: str) -> pd.DataFrame:
         )
         if not cursor.fetchone():
             return pd.DataFrame()
-        return pd.read_sql_query(f"SELECT * FROM {table_name} ORDER BY {order_by};", conn)
+
+        cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table_name});").fetchall()}
+        valid_clauses = [
+            clause.strip()
+            for clause in order_by.split(",")
+            if clause.strip().split()[0] in cols
+        ]
+        order_sql = f" ORDER BY {', '.join(valid_clauses)}" if valid_clauses else ""
+        return pd.read_sql_query(f"SELECT * FROM {table_name}{order_sql};", conn)
 
 
 def render_cyber_tab(df: pd.DataFrame) -> None:
@@ -122,10 +130,7 @@ def render_cyber_tab(df: pd.DataFrame) -> None:
     st.divider()
 
     st.markdown("#### Prioritized Vulnerability Queue")
-    st.caption(
-        "Source: CISA Known Exploited Vulnerabilities (KEV) Catalog (cisa.gov) • "
-        "Click any CVE in the drill-down below for NIST NVD & remediation details"
-    )
+
     display_cols = [
         "triage_priority",
         "cve_id",
@@ -137,6 +142,10 @@ def render_cyber_tab(df: pd.DataFrame) -> None:
         "known_ransomware_use",
     ]
     st.dataframe(filtered[display_cols], use_container_width=True, hide_index=True)
+    st.caption(
+        "Source: CISA Known Exploited Vulnerabilities (KEV) Catalog (cisa.gov) • "
+        "Select any CVE in the drill-down below for NIST NVD & remediation details"
+    )
 
     if not filtered.empty:
         st.markdown("#### Vulnerability Assessment & Remediation Drill-Down")
@@ -164,8 +173,8 @@ def render_economic_risk_tab(
 ) -> None:
     st.subheader("Strategic Insider Threat & Economic Espionage Risk Model")
     st.caption(
-        f"**Last Automated Multi-Source Sync (UTC):** `{last_sync}` | "
-        "**Feeds:** CISA KEV • USAspending.gov • Google News RSS"
+        "Fusing high-value federal R&D/defense contract exposure (USAspending.gov) with emerging technology vectors, "
+        "workforce stress indicators, and trade-secret enforcement telemetry (Google News RSS)."
     )
 
     if targets_df.empty and triggers_df.empty:
@@ -239,61 +248,10 @@ def render_economic_risk_tab(
 
     f_triggers = triggers_df.copy()
     if not f_triggers.empty:
-        f_triggers = f_triggers.copy()
-        if "source_count" not in f_triggers.columns:
-            f_triggers["source_count"] = 1
-
-        f_triggers["source_link"] = (
-            f_triggers["article_url"].str.strip()
-            + "#"
-            + f_triggers["source_domain"].str.strip()
-        )
-        f_triggers = f_triggers.sort_values(
-            by=["source_count", "published_utc"], ascending=[False, False]
-        )
-
-        t_left, t_right = st.columns(2)
-        with t_left:
-            st.markdown("**Organizational & Workforce Stressors (Layoffs / Restructuring)**")
-            stress_df = f_triggers[
-                f_triggers["signal_category"] == "Workforce Stress & Restructuring"
-            ][["tech_sector", "title", "source_count", "source_link"]]
-            st.dataframe(
-                stress_df,
-                use_container_width=True,
-                hide_index=True,
-                column_order=["title", "source_count", "source_link"],
-                column_config={
-                    "tech_sector": st.column_config.TextColumn("Technology Sector"),
-                    "title": st.column_config.TextColumn("Headline"),
-                    "source_count": st.column_config.NumberColumn("# of Sources", format="%d"),
-                    "source_link": st.column_config.LinkColumn(
-                        "Source",
-                        display_text=r"#(.*)$",
-                    ),
-                },
-            )
-
-        with t_right:
-            st.markdown("**Trade Secret Theft & Economic Espionage Enforcement**")
-            esp_df = f_triggers[
-                f_triggers["signal_category"] == "Trade Secret & Espionage Enforcement"
-            ][["tech_sector", "title", "source_count", "source_link"]]
-            st.dataframe(
-                esp_df,
-                use_container_width=True,
-                hide_index=True,
-                column_order=["title", "source_count", "source_link"],
-                column_config={
-                    "tech_sector": st.column_config.TextColumn("Technology Sector"),
-                    "title": st.column_config.TextColumn("Headline"),
-                    "source_count": st.column_config.NumberColumn("# of Sources", format="%d"),
-                    "source_link": st.column_config.LinkColumn(
-                        "Source",
-                        display_text=r"#(.*)$",
-                    ),
-                },
-            )
+        f_triggers = f_triggers[f_triggers["tech_sector"].isin(selected_sectors)]
+        if econ_keyword:
+            mask = f_triggers["title"].str.contains(econ_keyword, case=False, na=False)
+            f_triggers = f_triggers[mask]
 
     # --- KPI Strip ---
     k1, k2, k3, k4 = st.columns(4)
@@ -377,10 +335,7 @@ def render_economic_risk_tab(
 
     # --- Cross-Thread Correlation Check ---
     st.markdown("#### Cross-Thread Convergence Matrix (High-Value Targets vs. External Risk Signals)")
-    st.caption(
-            "Sources: Fused telemetry from USAspending.gov (Contract Obligations), "
-            "Google News RSS (Workforce & Espionage Signals), and CISA KEV / NIST NVD (Exploited CVEs)"
-        )
+
     if not f_targets.empty:
         company_summary = (
             f_targets.groupby(["recipient_name", "tech_sector", "targeting_risk_tier"], as_index=False)
@@ -392,14 +347,14 @@ def render_economic_risk_tab(
             .sort_values("total_obligations", ascending=False)
         )
 
-        # Check if company token appears in news stress/espionage triggers or CISA KEV vendors
+
         trigger_blob = (
             " ".join(f_triggers["title"].dropna().tolist()).lower()
             if not f_triggers.empty
             else ""
         )
 
-        # Pre-sort KEV records newest-first so any matched CVE link points to the most recent vulnerability
+
         kev_sorted = (
             kev_df.sort_values(by=["date_added", "cve_id"], ascending=False)
             if not kev_df.empty
@@ -424,7 +379,11 @@ def render_economic_risk_tab(
                 if not vendor_matches.empty:
                     latest_cve = vendor_matches.iloc[0]["cve_id"]
                     total_cves = len(vendor_matches)
-                    hits.append(f"CISA KEV ({latest_cve}, +{total_cves - 1} more)" if total_cves > 1 else f"CISA KEV ({latest_cve})")
+                    hits.append(
+                        f"CISA KEV ({latest_cve}, +{total_cves - 1} more)"
+                        if total_cves > 1
+                        else f"CISA KEV ({latest_cve})"
+                    )
                     matched_cve_url = f"https://nvd.nist.gov/vuln/detail/{latest_cve}"
 
             signal_label = " + ".join(hits) if hits else "High-Value Contract Exposure"
@@ -453,11 +412,20 @@ def render_economic_risk_tab(
             use_container_width=True,
             hide_index=True,
             column_config={
+                "targeting_risk_tier": st.column_config.TextColumn("Risk Tier"),
+                "recipient_name": st.column_config.TextColumn("Prime Target / Entity"),
+                "tech_sector": st.column_config.TextColumn("Technology Sector"),
+                "primary_agency": st.column_config.TextColumn("Sponsoring Agency"),
+                "Convergence Signal": st.column_config.TextColumn("Cross-Thread Signal"),
                 "Matched CVE Link": st.column_config.LinkColumn(
                     "Matched CVE",
                     display_text=r"https://nvd\.nist\.gov/vuln/detail/(CVE-\d+-\d+)",
-                )
+                ),
             },
+        )
+        st.caption(
+            "Sources: Fused telemetry from USAspending.gov (Contract Obligations), "
+            "Google News RSS (Workforce & Espionage Signals), and CISA KEV / NIST NVD (Exploited CVEs)"
         )
 
     st.divider()
@@ -465,12 +433,18 @@ def render_economic_risk_tab(
     # --- Live Insider Threat & Economic Espionage Trigger Feed ---
     st.markdown("#### Workforce Stressors & Economic Espionage Enforcement Telemetry")
     if not f_triggers.empty:
-        # Combine article_url and source_domain into a single clickable link using a URL fragment
+
         f_triggers = f_triggers.copy()
+        if "source_count" not in f_triggers.columns:
+            f_triggers["source_count"] = 1
+
         f_triggers["source_link"] = (
             f_triggers["article_url"].str.strip()
             + "#"
             + f_triggers["source_domain"].str.strip()
+        )
+        f_triggers = f_triggers.sort_values(
+            by=["source_count", "published_utc"], ascending=[False, False]
         )
 
         t_left, t_right = st.columns(2)
@@ -478,15 +452,16 @@ def render_economic_risk_tab(
             st.markdown("**Organizational & Workforce Stressors (Layoffs / Restructuring)**")
             stress_df = f_triggers[
                 f_triggers["signal_category"] == "Workforce Stress & Restructuring"
-            ][["tech_sector", "title", "source_link"]]
+            ][["tech_sector", "title", "source_count", "source_link"]]
             st.dataframe(
                 stress_df,
                 use_container_width=True,
                 hide_index=True,
-                column_order=["title", "source_link"],
+                column_order=["title", "source_count", "source_link"],
                 column_config={
                     "tech_sector": st.column_config.TextColumn("Technology Sector"),
                     "title": st.column_config.TextColumn("Headline"),
+                    "source_count": st.column_config.NumberColumn("# of Sources", format="%d"),
                     "source_link": st.column_config.LinkColumn(
                         "Source",
                         display_text=r"#(.*)$",
@@ -497,20 +472,21 @@ def render_economic_risk_tab(
                 "Source: Google News RSS (news.google.com) • "
                 "Deduplicated via canonical token-overlap clustering"
             )
-            
+
         with t_right:
             st.markdown("**Trade Secret Theft & Economic Espionage Enforcement**")
             esp_df = f_triggers[
                 f_triggers["signal_category"] == "Trade Secret & Espionage Enforcement"
-            ][["tech_sector", "title", "source_link"]]
+            ][["tech_sector", "title", "source_count", "source_link"]]
             st.dataframe(
                 esp_df,
                 use_container_width=True,
                 hide_index=True,
-                column_order=["title", "source_link"],
+                column_order=["title", "source_count", "source_link"],
                 column_config={
                     "tech_sector": st.column_config.TextColumn("Technology Sector"),
                     "title": st.column_config.TextColumn("Headline"),
+                    "source_count": st.column_config.NumberColumn("# of Sources", format="%d"),
                     "source_link": st.column_config.LinkColumn(
                         "Source",
                         display_text=r"#(.*)$",
@@ -540,7 +516,7 @@ def main() -> None:
     last_sync = max(sync_times) if sync_times else "Unknown"
     st.markdown(
         f"**Last Automated Multi-Source Sync (UTC):** `{last_sync}` | "
-        "**Feeds:** CISA KEV • USAspending.gov • GDELT 2.0"
+        "**Feeds:** CISA KEV • USAspending.gov • Google News RSS"
     )
 
     tab_econ, tab_cyber = st.tabs(
