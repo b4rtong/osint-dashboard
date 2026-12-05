@@ -2,7 +2,7 @@ name: Daily OSINT Feed Ingestion
 
 on:
   schedule:
-    - cron: "23 11 * * *" # Runs daily at 11:23 UTC (5:23 AM CST)
+- cron: "23 11 * * *" # Runs daily at 11:23 UTC (5:23 AM CST)
   workflow_dispatch:       # Allows manual trigger from GitHub UI
 
 permissions:
