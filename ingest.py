@@ -135,29 +135,41 @@ STOP_WORDS = {
     "says", "said", "calls", "new", "amid", "as", "announce", "announces",
     "announced", "plans", "plan", "report", "reports", "reported", "amidst",
     "tech", "company", "firm", "giant", "maker", "industry", "workers",
+    "could", "may", "might", "year", "years", "month", "months", "push",
 }
 
-LAYOFF_SYNONYMS = {
-    "layoff", "layoffs", "laid", "cut", "cuts", "cutting", "slash",
-    "slashing", "slashed", "reduce", "reduces", "reducing", "reduction",
-    "reductions", "downsize", "downsizing", "restructure", "restructuring",
-    "job", "jobs", "workforce", "headcount", "staff", "employees", "roles",
-    "positions", "elimination", "eliminating",
+SYNONYM_MAP = {
+    # Layoff / restructuring actions -> 'layoff'
+    "layoff": "layoff", "layoffs": "layoff", "laid": "layoff",
+    "cut": "layoff", "cuts": "layoff", "cutting": "layoff",
+    "slash": "layoff", "slashing": "layoff", "slashed": "layoff",
+    "axe": "layoff", "axes": "layoff", "axing": "layoff",
+    "reduce": "layoff", "reduces": "layoff", "reducing": "layoff",
+    "reduction": "layoff", "reductions": "layoff",
+    "downsize": "layoff", "downsizing": "layoff",
+    "restructure": "layoff", "restructuring": "layoff",
+    "job": "layoff", "jobs": "layoff", "workforce": "layoff",
+    "workforces": "layoff", "headcount": "layoff", "staff": "layoff",
+    "employees": "layoff", "roles": "layoff", "positions": "layoff",
+    "elimination": "layoff", "eliminating": "layoff",
+    # Sector & industry synonyms -> canonical sector token
+    "biopharma": "biotech", "biotechs": "biotech", "pharma": "biotech",
+    "pharmaceutical": "biotech", "lifesciences": "biotech", "sciences": "biotech",
+    "chipmaker": "semiconductor", "chipmakers": "semiconductor",
+    "chips": "semiconductor", "chip": "semiconductor", "foundry": "semiconductor",
+    "defense": "aerospace", "military": "aerospace",
 }
 
 
 def extract_content_tokens(title: str) -> set[str]:
-    """Strip outlet suffix, punctuation, numbers, and stop words; canonicalize layoff synonyms."""
+    """Strip outlet suffix, punctuation, numbers, and stop words; canonicalize synonyms."""
     base_title = title.rsplit(" - ", 1)[0]
     words = re.findall(r"[a-z]+", base_title.lower())
     tokens = set()
     for w in words:
         if len(w) <= 2 or w in STOP_WORDS:
             continue
-        if w in LAYOFF_SYNONYMS:
-            tokens.add("layoff")
-        else:
-            tokens.add(w)
+        tokens.add(SYNONYM_MAP.get(w, w))
     return tokens
 
 
