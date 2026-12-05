@@ -76,6 +76,49 @@ def init_db(conn: sqlite3.Connection) -> None:
     if "source_count" not in cols:
         conn.execute("ALTER TABLE insider_risk_triggers ADD COLUMN source_count INTEGER NOT NULL DEFAULT 1;")
 
+
+    # Compact any existing duplicate stories in insider_risk_triggers using the updated matcher
+    existing = conn.execute(
+        """
+        SELECT article_url, signal_category, title, source_count
+        FROM insider_risk_triggers
+        ORDER BY source_count DESC, published_utc DESC;
+        """
+    ).fetchall()
+
+    compacted: list[dict] = []
+    urls_to_delete: list[tuple[str]] = []
+    count_updates: list[tuple[int, str]] = []
+
+    for url, cat, title, count in existing:
+        tokens = extract_content_tokens(title or "")
+        match = find_matching_story(tokens, cat, compacted)
+        if match is not None:
+            match["count"] += (count or 1)
+            urls_to_delete.append((url,))
+        else:
+            compacted.append(
+                {
+                    "url": url,
+                    "category": cat,
+                    "tokens": tokens,
+                    "original_count": count or 1,
+                    "count": count or 1,
+                }
+            )
+
+    for item in compacted:
+        if item["count"] != item["original_count"]:
+            count_updates.append((item["count"], item["url"]))
+
+    if urls_to_delete:
+        conn.executemany("DELETE FROM insider_risk_triggers WHERE article_url = ?;", urls_to_delete)
+    if count_updates:
+        conn.executemany("UPDATE insider_risk_triggers SET source_count = ? WHERE article_url = ?;", count_updates)
+    if urls_to_delete or count_updates:
+        conn.commit()
+
+
     conn.commit()
 
 
@@ -84,42 +127,75 @@ STOP_WORDS = {
     "at", "by", "for", "with", "about", "against", "between", "into",
     "through", "during", "before", "after", "above", "below", "to", "from",
     "up", "down", "in", "out", "on", "off", "over", "under", "again",
-    "further", "then", "once", "here", "there", "all", "any", "both",
-    "each", "few", "more", "most", "other", "some", "such", "no", "nor",
-    "not", "only", "own", "same", "so", "than", "too", "very", "s", "t",
-    "can", "will", "just", "don", "should", "now", "is", "are", "was",
-    "were", "be", "been", "being", "have", "has", "had", "having", "do",
-    "does", "did", "doing", "says", "said", "calls", "new", "amid", "as",
+    "further", "once", "here", "there", "all", "any", "both", "each",
+    "few", "more", "most", "other", "some", "such", "no", "nor", "not",
+    "only", "own", "same", "so", "than", "too", "very", "can", "will",
+    "just", "should", "now", "is", "are", "was", "were", "be", "been",
+    "being", "have", "has", "had", "having", "do", "does", "did", "doing",
+    "says", "said", "calls", "new", "amid", "as", "announce", "announces",
+    "announced", "plans", "plan", "report", "reports", "reported", "amidst",
+    "tech", "company", "firm", "giant", "maker", "industry", "workers",
+}
+
+LAYOFF_SYNONYMS = {
+    "layoff", "layoffs", "laid", "cut", "cuts", "cutting", "slash",
+    "slashing", "slashed", "reduce", "reduces", "reducing", "reduction",
+    "reductions", "downsize", "downsizing", "restructure", "restructuring",
+    "job", "jobs", "workforce", "headcount", "staff", "employees", "roles",
+    "positions", "elimination", "eliminating",
 }
 
 
 def extract_content_tokens(title: str) -> set[str]:
-    """Strip outlet suffix, punctuation, and stop words to get core topic keywords."""
+    """Strip outlet suffix, punctuation, numbers, and stop words; canonicalize layoff synonyms."""
     base_title = title.rsplit(" - ", 1)[0]
-    words = re.findall(r"[a-z0-9]+", base_title.lower())
-    return {w for w in words if len(w) > 2 and w not in STOP_WORDS}
+    words = re.findall(r"[a-z]+", base_title.lower())
+    tokens = set()
+    for w in words:
+        if len(w) <= 2 or w in STOP_WORDS:
+            continue
+        if w in LAYOFF_SYNONYMS:
+            tokens.add("layoff")
+        else:
+            tokens.add(w)
+    return tokens
 
 
 def find_matching_story(
     tokens: set[str],
     category: str,
     seen_stories: list[dict],
-    min_shared_words: int = 3,
 ) -> dict | None:
-    """Return an existing story dict if it shares at least `min_shared_words` content tokens."""
+    """Match stories using tighter entity/synonym overlap for workforce stress vs. enforcement."""
     if not tokens:
         return None
+
     best_match = None
-    best_overlap = 0
+    best_score = 0.0
+
     for story in seen_stories:
         if story["category"] != category:
             continue
-        overlap = len(tokens & story["tokens"])
-        # Require at least 3 shared content words (or 4 if both headlines are long)
-        threshold = 4 if (len(tokens) >= 8 and len(story["tokens"]) >= 8) else min_shared_words
-        if overlap >= threshold and overlap > best_overlap:
-            best_overlap = overlap
-            best_match = story
+
+        shared = tokens & story["tokens"]
+        overlap_count = len(shared)
+        union_count = len(tokens | story["tokens"])
+        jaccard = overlap_count / union_count if union_count else 0.0
+
+        if category == "Workforce Stress & Restructuring":
+            # Match if they share 2+ specific non-generic tokens (e.g., company + 'layoff')
+            # or have >= 30% token similarity
+            is_match = (overlap_count >= 2 and shared != {"layoff"}) or (jaccard >= 0.30 and overlap_count >= 2)
+        else:
+            threshold = 4 if (len(tokens) >= 8 and len(story["tokens"]) >= 8) else 3
+            is_match = overlap_count >= threshold
+
+        if is_match:
+            score = overlap_count + jaccard
+            if score > best_score:
+                best_score = score
+                best_match = story
+
     return best_match
 
 
@@ -384,7 +460,7 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
             if not tokens:
                 continue
 
-            matched = find_matching_story(tokens, category, seen_stories, min_shared_words=3)
+            matched = find_matching_story(tokens, category, seen_stories)
             if matched is not None:
                 if link != matched["url"]:
                     matched["increment"] += 1
