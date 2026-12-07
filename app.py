@@ -170,6 +170,7 @@ def render_economic_risk_tab(
     targets_df: pd.DataFrame,
     triggers_df: pd.DataFrame,
     kev_df: pd.DataFrame,
+    rank_df: pd.DataFrame | None = None,
 ) -> None:
     st.subheader("Strategic Insider Threat & Economic Espionage Risk Model")
     st.caption(
@@ -432,9 +433,19 @@ def render_economic_risk_tab(
         else:
             company_summary["Trend"] = "—"
 
+        if rank_df is not None and not rank_df.empty and "trend_symbol" in rank_df.columns:
+            company_summary = company_summary.merge(
+                rank_df[["recipient_name", "trend_symbol"]],
+                on="recipient_name",
+                how="left",
+            )
+            company_summary["Trend"] = company_summary["trend_symbol"].fillna("—")
+        else:
+            company_summary["Trend"] = "—"
+
         company_summary = company_summary.sort_values(
-            by=["Indicator Count", "total_obligations"],
-            ascending=[False, False],
+            by=["Indicator Count", "Obligations ($)", "recipient_name"],
+            ascending=[False, False, True],
         )
 
         display_targets = company_summary[
