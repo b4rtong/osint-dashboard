@@ -2,7 +2,7 @@ import re
 import sqlite3
 import urllib.parse
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import requests
 
@@ -75,6 +75,31 @@ def init_db(conn: sqlite3.Connection) -> None:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(insider_risk_triggers);").fetchall()}
     if "source_count" not in cols:
         conn.execute("ALTER TABLE insider_risk_triggers ADD COLUMN source_count INTEGER NOT NULL DEFAULT 1;")
+
+    trigger_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(insider_risk_triggers);").fetchall()
+    }
+    if "last_seen_utc" not in trigger_cols:
+        conn.execute("ALTER TABLE insider_risk_triggers ADD COLUMN last_seen_utc TEXT;")
+        conn.execute(
+            "UPDATE insider_risk_triggers SET last_seen_utc = COALESCE(last_updated_utc, published_utc);"
+        )
+        conn.commit()
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS entity_rank_history (
+            recipient_name TEXT PRIMARY KEY,
+            prev_rank INTEGER,
+            curr_rank INTEGER,
+            indicator_count INTEGER,
+            total_obligations REAL,
+            trend_symbol TEXT,
+            updated_utc TEXT
+        );
+        """
+    )
+    conn.commit()
 
 
     # Compact any existing duplicate stories in insider_risk_triggers using the updated matcher
@@ -344,7 +369,19 @@ def ingest_economic_targets(conn: sqlite3.Connection, now_utc: str) -> int:
         "order": "desc",
     }
 
-    response = requests.post(USASPENDING_URL, json=payload, timeout=30)
+    data = None
+    for attempt in range(1, 3):
+        try:
+            response = requests.post(USASPENDING_URL, json=payload, timeout=60)
+            response.raise_for_status()
+            data = response.json()
+            break
+        except requests.exceptions.RequestException as exc:
+            print(f"[USASPENDING] Attempt {attempt}/2 failed: {exc}")
+            if attempt == 2:
+                print("[USASPENDING] Skipping update this run; preserving existing targets in SQLite.")
+                return 0
+
     response.raise_for_status()
     results = response.json().get("results", [])
 
@@ -537,6 +574,16 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
             new_rows,
         )
 
+    # Age out triggers with no new additions in the past 6 months (180 days)
+    cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=180)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    deleted = conn.execute(
+        "DELETE FROM insider_risk_triggers WHERE COALESCE(last_seen_utc, published_utc) < ?;",
+        (cutoff_iso,),
+    ).rowcount
+    conn.commit()
+    print(f"[TRIGGERS] Pruned {deleted} stale trigger(s) older than 180 days.")
+
+
     conn.commit()
     return len(new_rows)
 
@@ -551,6 +598,101 @@ def main() -> None:
         target_count = ingest_economic_targets(conn, now_utc)
         trigger_count = ingest_insider_triggers(conn, now_utc)
 
+    CORPORATE_NOISE = {
+    "the", "inc", "corp", "corporation", "company", "technologies",
+    "technology", "systems", "solutions", "group", "holdings", "international",
+}
+
+
+def get_entity_token(name: str) -> str:
+    for raw_word in name.split():
+        cleaned = raw_word.lower().strip(",.&()")
+        if len(cleaned) >= 4 and cleaned not in CORPORATE_NOISE:
+            return cleaned
+    return ""
+
+
+def update_entity_rankings(conn: sqlite3.Connection) -> None:
+    """Compute entity convergence rankings and record up/down trend arrows across ingestion runs."""
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    targets = conn.execute(
+        """
+        SELECT recipient_name, SUM(award_amount) AS total_obligations
+        FROM economic_targets
+        GROUP BY recipient_name;
+        """
+    ).fetchall()
+
+    kev_vendors = [
+        row[0].lower()
+        for row in conn.execute("SELECT DISTINCT vendor_project FROM vulnerabilities WHERE vendor_project IS NOT NULL;").fetchall()
+    ]
+    stress_titles = [
+        row[0].lower()
+        for row in conn.execute(
+            "SELECT title FROM insider_risk_triggers WHERE signal_category = 'Workforce Stress & Restructuring';"
+        ).fetchall()
+    ]
+    esp_titles = [
+        row[0].lower()
+        for row in conn.execute(
+            "SELECT title FROM insider_risk_triggers WHERE signal_category = 'Trade Secret & Espionage Enforcement';"
+        ).fetchall()
+    ]
+
+    scored_entities = []
+    for recipient_name, total_obligations in targets:
+        token = get_entity_token(recipient_name or "")
+        indicators = 0
+        if token:
+            if any(token in v for v in kev_vendors):
+                indicators += 1
+            if any(token in t for t in stress_titles):
+                indicators += 1
+            if any(token in t for t in esp_titles):
+                indicators += 1
+        scored_entities.append((recipient_name, indicators, float(total_obligations or 0.0)))
+
+    # Sort by indicator count DESC first, then total obligations DESC
+    scored_entities.sort(key=lambda x: (x[1], x[2]), reverse=True)
+
+    prior_ranks = {
+        row[0]: row[1]
+        for row in conn.execute("SELECT recipient_name, curr_rank FROM entity_rank_history;").fetchall()
+    }
+
+    for new_rank, (recipient_name, indicators, total_obligations) in enumerate(scored_entities, start=1):
+        old_rank = prior_ranks.get(recipient_name)
+        if old_rank is None:
+            trend = "▲" if indicators > 0 else "—"
+        elif new_rank < old_rank:
+            trend = "▲"
+        elif new_rank > old_rank:
+            trend = "▼"
+        else:
+            trend = "—"
+
+        conn.execute(
+            """
+            INSERT INTO entity_rank_history (
+                recipient_name, prev_rank, curr_rank, indicator_count, total_obligations, trend_symbol, updated_utc
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(recipient_name) DO UPDATE SET
+                prev_rank = entity_rank_history.curr_rank,
+                curr_rank = excluded.curr_rank,
+                indicator_count = excluded.indicator_count,
+                total_obligations = excluded.total_obligations,
+                trend_symbol = excluded.trend_symbol,
+                updated_utc = excluded.updated_utc;
+            """,
+            (recipient_name, old_rank, new_rank, indicators, total_obligations, trend, now_iso),
+        )
+
+    conn.commit()
+    print(f"[RANKINGS] Updated convergence rank deltas for {len(scored_entities)} entities.")
+    
     print(
         f"Sync complete ({now_utc}): {kev_count} CISA KEV records, "
         f"{target_count} high-value contract targets, {trigger_count} insider/espionage trigger signals."

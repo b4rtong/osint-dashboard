@@ -416,6 +416,69 @@ def render_economic_risk_tab(
         company_summary["Matched CVE Link"] = [res[0] for res in convergence_results]
         company_summary["Matched Stressor"] = [res[1] for res in convergence_results]
         company_summary["Matched Economic Espionage"] = [res[2] for res in convergence_results]
+        company_summary["Indicator Count"] = (
+            (company_summary["Matched CVE Link"] != "").astype(int)
+            + (company_summary["Matched Stressor"] != "None").astype(int)
+            + (company_summary["Matched Economic Espionage"] != "None").astype(int)
+        )
+
+        if not rank_df.empty and "trend_symbol" in rank_df.columns:
+            company_summary = company_summary.merge(
+                rank_df[["recipient_name", "trend_symbol"]],
+                on="recipient_name",
+                how="left",
+            )
+            company_summary["Trend"] = company_summary["trend_symbol"].fillna("—")
+        else:
+            company_summary["Trend"] = "—"
+
+        company_summary = company_summary.sort_values(
+            by=["Indicator Count", "total_obligations"],
+            ascending=[False, False],
+        )
+
+        display_targets = company_summary[
+            [
+                "Trend",
+                "Indicator Count",
+                "recipient_name",
+                "Obligations ($M)",
+                "Matched CVE Link",
+                "Matched Stressor",
+                "Matched Economic Espionage",
+                "targeting_risk_tier",
+                "tech_sector",
+                "primary_agency",
+            ]
+        ]
+        st.dataframe(
+            display_targets,
+            width="stretch",
+            hide_index=True,
+            column_order=[
+                "Trend",
+                "Indicator Count",
+                "recipient_name",
+                "Obligations ($M)",
+                "Matched CVE Link",
+                "Matched Stressor",
+                "Matched Economic Espionage",
+            ],
+            column_config={
+                "Trend": st.column_config.TextColumn("Trend"),
+                "Indicator Count": st.column_config.NumberColumn("Indicators", format="%d"),
+                "recipient_name": st.column_config.TextColumn("Prime Target / Entity"),
+                "Obligations ($M)": st.column_config.TextColumn("Obligations"),
+                "Matched CVE Link": st.column_config.LinkColumn(
+                    "Matched CVE",
+                    display_text=r"https://nvd\.nist\.gov/vuln/detail/(CVE-\d+-\d+)",
+                ),
+                "Matched Stressor": st.column_config.TextColumn("Matched Stressor"),
+                "Matched Economic Espionage": st.column_config.TextColumn(
+                    "Matched Economic Espionage"
+                ),
+            },
+        )
         company_summary["Obligations ($M)"] = (
             company_summary["total_obligations"] / 1e6
         ).map(lambda x: f"${x:,.1f}M")
@@ -540,6 +603,7 @@ def main() -> None:
     kev_df = load_table("vulnerabilities", "date_added DESC, cve_id DESC")
     targets_df = load_table("economic_targets", "award_amount DESC")
     triggers_df = load_table("insider_risk_triggers", "source_count DESC, published_utc DESC")
+    rank_df = load_table("entity_rank_history", "curr_rank ASC")
 
     sync_times = []
     for df in (kev_df, targets_df, triggers_df):
@@ -560,7 +624,7 @@ def main() -> None:
     )
 
     with tab_econ:
-        render_economic_risk_tab(targets_df, triggers_df, kev_df)
+        render_economic_risk_tab(targets_df, triggers_df, kev_df, rank_df)
 
     with tab_cyber:
         render_cyber_tab(kev_df)
