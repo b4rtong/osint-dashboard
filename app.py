@@ -423,16 +423,6 @@ def render_economic_risk_tab(
             + (company_summary["Matched Economic Espionage"] != "None").astype(int)
         )
 
-        if not rank_df.empty and "trend_symbol" in rank_df.columns:
-            company_summary = company_summary.merge(
-                rank_df[["recipient_name", "trend_symbol"]],
-                on="recipient_name",
-                how="left",
-            )
-            company_summary["Trend"] = company_summary["trend_symbol"].fillna("—")
-        else:
-            company_summary["Trend"] = "—"
-
         if rank_df is not None and not rank_df.empty and "trend_symbol" in rank_df.columns:
             company_summary = company_summary.merge(
                 rank_df[["recipient_name", "trend_symbol"]],
@@ -442,6 +432,12 @@ def render_economic_risk_tab(
             company_summary["Trend"] = company_summary["trend_symbol"].fillna("—")
         else:
             company_summary["Trend"] = "—"
+
+        obligations_col = "Obligations ($)" if "Obligations ($)" in company_summary.columns else "total_obligations"
+        company_summary = company_summary.sort_values(
+            by=["Indicator Count", obligations_col, "recipient_name"],
+            ascending=[False, False, True],
+        )
 
         company_summary = company_summary.sort_values(
             by=["Indicator Count", "Obligations ($)", "recipient_name"],
