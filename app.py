@@ -335,7 +335,6 @@ def render_economic_risk_tab(
 
     # --- Cross-Thread Correlation Check ---
     st.markdown("#### Cross-Thread Convergence Matrix (High-Value Targets vs. External Risk Signals)")
-
     if not f_targets.empty:
         company_summary = (
             f_targets.groupby(["recipient_name", "tech_sector", "targeting_risk_tier"], as_index=False)
@@ -344,88 +343,122 @@ def render_economic_risk_tab(
                 total_obligations=("award_amount", "sum"),
                 primary_agency=("awarding_agency", "first"),
             )
-            .sort_values("total_obligations", ascending=False)
+            .sort_values(by="total_obligations", ascending=False)
         )
 
+        # Separate news trigger headlines by signal category for distinct column matching
+        if not f_triggers.empty:
+            stress_titles = (
+                f_triggers[f_triggers["signal_category"] == "Workforce Stress & Restructuring"][
+                    "title"
+                ]
+                .dropna()
+                .tolist()
+            )
+            espionage_titles = (
+                f_triggers[f_triggers["signal_category"] == "Trade Secret & Espionage Enforcement"][
+                    "title"
+                ]
+                .dropna()
+                .tolist()
+            )
+        else:
+            stress_titles = []
+            espionage_titles = []
 
-        trigger_blob = (
-            " ".join(f_triggers["title"].dropna().tolist()).lower()
-            if not f_triggers.empty
-            else ""
-        )
-
-
+        # Pre-sort KEV records newest-first so any matched CVE link points to the most recent vulnerability
         kev_sorted = (
             kev_df.sort_values(by=["date_added", "cve_id"], ascending=False)
             if not kev_df.empty
             else pd.DataFrame()
         )
 
-        def evaluate_convergence(name: str) -> tuple[str, str]:
-            token = name.split()[0].lower().strip(",.")
-            if len(token) < 4:
-                return "Baseline Target Exposure", ""
+        # Common corporate suffixes to ignore when extracting the primary company match token
+        corporate_noise = {
+            "the", "inc", "corp", "corporation", "company", "technologies",
+            "technology", "systems", "solutions", "group", "holdings", "international",
+        }
 
-            hits = []
+        def get_entity_token(name: str) -> str:
+            for raw_word in name.split():
+                cleaned = raw_word.lower().strip(",.&()")
+                if len(cleaned) >= 4 and cleaned not in corporate_noise:
+                    return cleaned
+            return ""
+
+        def evaluate_convergence(name: str) -> tuple[str, str, str]:
+            token = get_entity_token(name)
+            if not token:
+                return "", "None", "None"
+
             matched_cve_url = ""
-
-            if token in trigger_blob:
-                hits.append("News/Stress Signal Hit")
-
             if not kev_sorted.empty:
                 vendor_matches = kev_sorted[
                     kev_sorted["vendor_project"].str.lower().str.contains(token, regex=False, na=False)
                 ]
                 if not vendor_matches.empty:
                     latest_cve = vendor_matches.iloc[0]["cve_id"]
-                    total_cves = len(vendor_matches)
-                    hits.append(
-                        f"CISA KEV ({latest_cve}, +{total_cves - 1} more)"
-                        if total_cves > 1
-                        else f"CISA KEV ({latest_cve})"
-                    )
                     matched_cve_url = f"https://nvd.nist.gov/vuln/detail/{latest_cve}"
 
-            signal_label = " + ".join(hits) if hits else "High-Value Contract Exposure"
-            return signal_label, matched_cve_url
+            # Find highest-ranked matching headline (titles are pre-sorted by source_count DESC)
+            stressor_hit = next(
+                (t for t in stress_titles if token in t.lower()),
+                "None",
+            )
+            espionage_hit = next(
+                (t for t in espionage_titles if token in t.lower()),
+                "None",
+            )
+
+            return matched_cve_url, stressor_hit, espionage_hit
 
         convergence_results = company_summary["recipient_name"].apply(evaluate_convergence)
-        company_summary["Convergence Signal"] = [res[0] for res in convergence_results]
-        company_summary["Matched CVE Link"] = [res[1] for res in convergence_results]
+        company_summary["Matched CVE Link"] = [res[0] for res in convergence_results]
+        company_summary["Matched Stressor"] = [res[1] for res in convergence_results]
+        company_summary["Matched Economic Espionage"] = [res[2] for res in convergence_results]
         company_summary["Obligations ($M)"] = (
             company_summary["total_obligations"] / 1e6
         ).map(lambda x: f"${x:,.1f}M")
 
         display_targets = company_summary[
             [
-                "targeting_risk_tier",
                 "recipient_name",
-                "tech_sector",
                 "Obligations ($M)",
-                "primary_agency",
-                "Convergence Signal",
                 "Matched CVE Link",
+                "Matched Stressor",
+                "Matched Economic Espionage",
+                "targeting_risk_tier",
+                "tech_sector",
+                "primary_agency",
             ]
         ]
         st.dataframe(
             display_targets,
             width="stretch",
             hide_index=True,
+            column_order=[
+                "recipient_name",
+                "Obligations ($M)",
+                "Matched CVE Link",
+                "Matched Stressor",
+                "Matched Economic Espionage",
+            ],
             column_config={
-                "targeting_risk_tier": st.column_config.TextColumn("Risk Tier"),
                 "recipient_name": st.column_config.TextColumn("Prime Target / Entity"),
-                "tech_sector": st.column_config.TextColumn("Technology Sector"),
-                "primary_agency": st.column_config.TextColumn("Sponsoring Agency"),
-                "Convergence Signal": st.column_config.TextColumn("Cross-Thread Signal"),
+                "Obligations ($M)": st.column_config.TextColumn("Obligations"),
                 "Matched CVE Link": st.column_config.LinkColumn(
                     "Matched CVE",
                     display_text=r"https://nvd\.nist\.gov/vuln/detail/(CVE-\d+-\d+)",
+                ),
+                "Matched Stressor": st.column_config.TextColumn("Matched Stressor"),
+                "Matched Economic Espionage": st.column_config.TextColumn(
+                    "Matched Economic Espionage"
                 ),
             },
         )
         st.caption(
             "Sources: Fused telemetry from USAspending.gov (Contract Obligations), "
-            "Google News RSS (Workforce & Espionage Signals), and CISA KEV / NIST NVD (Exploited CVEs)"
+            "CISA KEV / NIST NVD (Exploited CVEs), and Google News RSS (Workforce Stressors & Economic Espionage Enforcement)"
         )
 
     st.divider()
