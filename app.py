@@ -438,21 +438,25 @@ def render_economic_risk_tab(
             by=["Indicator Count", obligations_col, "recipient_name"],
             ascending=[False, False, True],
         )
-        
-        display_targets = company_summary[
-            [
-                "Trend",
-                "Indicator Count",
-                "recipient_name",
-                "Obligations ($M)",
-                "Matched CVE Link",
-                "Matched Stressor",
-                "Matched Economic Espionage",
-                "targeting_risk_tier",
-                "tech_sector",
-                "primary_agency",
-            ]
+
+        if "Obligations ($)" not in company_summary.columns and "total_obligations" in company_summary.columns:
+            company_summary["Obligations ($)"] = company_summary["total_obligations"]
+
+        if "Trend" not in company_summary.columns:
+            company_summary["Trend"] = "—"
+
+        desired_cols = [
+            "Trend",
+            "recipient_name",
+            "Indicator Count",
+            "Obligations ($)",
+            "Matched CVE Link",
+            "Matched Stressor",
+            "Matched Economic Espionage",
         ]
+        available_cols = [c for c in desired_cols if c in company_summary.columns]
+        display_targets = company_summary[available_cols].copy()
+        
         st.dataframe(
             display_targets,
             width="stretch",
