@@ -438,12 +438,7 @@ def render_economic_risk_tab(
             by=["Indicator Count", obligations_col, "recipient_name"],
             ascending=[False, False, True],
         )
-
-        company_summary = company_summary.sort_values(
-            by=["Indicator Count", "Obligations ($)", "recipient_name"],
-            ascending=[False, False, True],
-        )
-
+        
         display_targets = company_summary[
             [
                 "Trend",
