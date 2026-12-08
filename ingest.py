@@ -457,20 +457,44 @@ def _normalize_corp_name(name: str) -> str:
 
 def ingest_sec_edgar_signals(conn: sqlite3.Connection, now_utc: str) -> int:
     """Resolve public contractors via SEC company_tickers.json and flag 30d Form 4 insider filings."""
-    existing_cols = {
-        row[1] for row in conn.execute("PRAGMA table_info(high_value_targets);").fetchall()
-    }
+    print("[SEC EDGAR] Starting SEC EDGAR Form 4 ingestion...")
+
+    tables = [
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table';"
+        ).fetchall()
+    ]
+    print(f"[SEC EDGAR] Database tables: {tables}")
+
+    target_table = None
+    existing_cols: set[str] = set()
+    for tbl in tables:
+        cols = {row[1] for row in conn.execute(f"PRAGMA table_info({tbl});").fetchall()}
+        if "recipient_name" in cols:
+            target_table = tbl
+            existing_cols = cols
+            break
+
+    if not target_table:
+        print("[SEC EDGAR] ERROR: No table with 'recipient_name' found.")
+        return 0
+
+    print(f"[SEC EDGAR] Using table '{target_table}' with columns: {sorted(existing_cols)}")
+
     if "ticker" not in existing_cols:
-        conn.execute("ALTER TABLE high_value_targets ADD COLUMN ticker TEXT;")
+        conn.execute(f"ALTER TABLE {target_table} ADD COLUMN ticker TEXT;")
     if "market_signal" not in existing_cols:
-        conn.execute("ALTER TABLE high_value_targets ADD COLUMN market_signal TEXT DEFAULT '—';")
+        conn.execute(f"ALTER TABLE {target_table} ADD COLUMN market_signal TEXT DEFAULT '—';")
 
     try:
         resp = requests.get(SEC_TICKERS_URL, headers=SEC_HEADERS, timeout=30)
+        print(f"[SEC EDGAR] company_tickers.json HTTP status: {resp.status_code}")
         resp.raise_for_status()
         raw_tickers = resp.json()
+        print(f"[SEC EDGAR] Loaded {len(raw_tickers)} SEC company ticker entries.")
     except Exception as exc:
-        print(f"[SEC EDGAR] Failed to fetch company_tickers.json: {exc}")
+        print(f"[SEC EDGAR] ERROR fetching company_tickers.json: {exc}")
         return 0
 
     sec_lookup: dict[str, tuple[str, str]] = {}
@@ -482,32 +506,37 @@ def ingest_sec_edgar_signals(conn: sqlite3.Connection, now_utc: str) -> int:
             sec_lookup[norm] = (ticker, cik)
 
     targets = conn.execute(
-        "SELECT DISTINCT recipient_name FROM high_value_targets;"
+        f"SELECT DISTINCT recipient_name FROM {target_table};"
     ).fetchall()
+    print(f"[SEC EDGAR] Found {len(targets)} distinct target(s) in '{target_table}'.")
 
     cutoff_30d = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d")
+    print(f"[SEC EDGAR] Checking Form 4 filings since {cutoff_30d}...")
     updated_count = 0
 
     for (recipient_name,) in targets:
         norm_target = _normalize_corp_name(recipient_name)
         match = sec_lookup.get(norm_target)
+        match_type = "exact"
 
-        # Fallback: prefix match on first two significant words if exact normalized name misses
         if not match and len(norm_target.split()) >= 2:
             prefix = " ".join(norm_target.split()[:2])
             for sec_name, val in sec_lookup.items():
                 if sec_name.startswith(prefix):
                     match = val
+                    match_type = f"prefix('{prefix}')"
                     break
 
         if not match:
+            print(f"  [MISS] '{recipient_name}' -> normalized='{norm_target}' (no SEC ticker match)")
             conn.execute(
-                "UPDATE high_value_targets SET market_signal = 'Private / Unmatched' WHERE recipient_name = ?;",
+                f"UPDATE {target_table} SET market_signal = 'Private / Unmatched' WHERE recipient_name = ?;",
                 (recipient_name,),
             )
             continue
 
         ticker, cik = match
+        print(f"  [MATCH:{match_type}] '{recipient_name}' -> {ticker} (CIK {cik})")
         try:
             sub_resp = requests.get(
                 SEC_SUBMISSIONS_URL.format(cik=cik),
@@ -530,9 +559,10 @@ def ingest_sec_edgar_signals(conn: sqlite3.Connection, now_utc: str) -> int:
             else:
                 signal = f"— No 30d Form 4 [{ticker}]"
 
+            print(f"    -> Form 4s in last 30d: {form4_30d} | Signal='{signal}'")
             conn.execute(
-                """
-                UPDATE high_value_targets
+                f"""
+                UPDATE {target_table}
                 SET ticker = ?, market_signal = ?
                 WHERE recipient_name = ?;
                 """,
@@ -540,10 +570,10 @@ def ingest_sec_edgar_signals(conn: sqlite3.Connection, now_utc: str) -> int:
             )
             updated_count += 1
         except Exception as exc:
-            print(f"[SEC EDGAR] Lookup error for {recipient_name} ({ticker}): {exc}")
+            print(f"    -> ERROR querying submissions for {ticker} (CIK {cik}): {exc}")
 
     conn.commit()
-    print(f"[SEC EDGAR] Updated market signals for {updated_count} public contractor(s).")
+    print(f"[SEC EDGAR] Finished. Updated {updated_count}/{len(targets)} target(s).")
     return updated_count
 
 
@@ -795,12 +825,13 @@ def main() -> None:
         init_db(conn)
         kev_count = ingest_cisa_kev(conn, now_utc)
         target_count = ingest_economic_targets(conn, now_utc)
+        edgar_count = ingest_sec_edgar_signals(conn, now_utc)
         trigger_count = ingest_insider_triggers(conn, now_utc)
 
-    CORPORATE_NOISE = {
-    "the", "inc", "corp", "corporation", "company", "technologies",
-    "technology", "systems", "solutions", "group", "holdings", "international",
-}
+    print(
+        f"Ingestion complete ({now_utc}): "
+        f"KEV={kev_count}, Targets={target_count}, EDGAR={edgar_count}, Triggers={trigger_count}"
+    )
 
 
 def get_entity_token(name: str) -> str:
