@@ -11,6 +11,10 @@ CISA_KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_v
 USASPENDING_URL = "https://api.usaspending.gov/api/v2/search/spending_by_award/"
 GOOGLE_NEWS_RSS_URL = "https://news.google.com/rss/search"
 DB_PATH = Path("data/threat_intel.db")
+SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
+SEC_SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
+# SEC requires a descriptive User-Agent in "AppName ContactEmail" format
+SEC_HEADERS = {"User-Agent": "OSINT-Convergence-Dashboard barton.hero@gmail.com"}
 
 TECH_SECTORS = {
     "Artificial Intelligence & Autonomy": ["artificial intelligence", "machine learning", "autonomous", "neural", "ai "],
@@ -437,6 +441,110 @@ def ingest_economic_targets(conn: sqlite3.Connection, now_utc: str) -> int:
     )
     conn.commit()
     return len(rows)
+
+
+def _normalize_corp_name(name: str) -> str:
+    """Strip legal suffixes and punctuation to match USAspending names to SEC titles."""
+    cleaned = re.sub(r"[^A-Z0-9\s]", " ", (name or "").upper())
+    suffixes = {
+        "INC", "INCORPORATED", "CORP", "CORPORATION", "CO", "COMPANY",
+        "LLC", "LTD", "LIMITED", "LP", "PLC", "HOLDINGS", "GROUP",
+        "INTERNATIONAL", "SYSTEMS", "TECHNOLOGIES", "SOLUTIONS", "THE",
+    }
+    tokens = [t for t in cleaned.split() if t not in suffixes]
+    return " ".join(tokens).strip()
+
+
+def ingest_sec_edgar_signals(conn: sqlite3.Connection, now_utc: str) -> int:
+    """Resolve public contractors via SEC company_tickers.json and flag 30d Form 4 insider filings."""
+    existing_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(high_value_targets);").fetchall()
+    }
+    if "ticker" not in existing_cols:
+        conn.execute("ALTER TABLE high_value_targets ADD COLUMN ticker TEXT;")
+    if "market_signal" not in existing_cols:
+        conn.execute("ALTER TABLE high_value_targets ADD COLUMN market_signal TEXT DEFAULT '—';")
+
+    try:
+        resp = requests.get(SEC_TICKERS_URL, headers=SEC_HEADERS, timeout=30)
+        resp.raise_for_status()
+        raw_tickers = resp.json()
+    except Exception as exc:
+        print(f"[SEC EDGAR] Failed to fetch company_tickers.json: {exc}")
+        return 0
+
+    sec_lookup: dict[str, tuple[str, str]] = {}
+    for entry in raw_tickers.values():
+        norm = _normalize_corp_name(entry.get("title", ""))
+        ticker = (entry.get("ticker") or "").strip()
+        cik = str(entry.get("cik_str") or "").zfill(10)
+        if norm and ticker and norm not in sec_lookup:
+            sec_lookup[norm] = (ticker, cik)
+
+    targets = conn.execute(
+        "SELECT DISTINCT recipient_name FROM high_value_targets;"
+    ).fetchall()
+
+    cutoff_30d = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d")
+    updated_count = 0
+
+    for (recipient_name,) in targets:
+        norm_target = _normalize_corp_name(recipient_name)
+        match = sec_lookup.get(norm_target)
+
+        # Fallback: prefix match on first two significant words if exact normalized name misses
+        if not match and len(norm_target.split()) >= 2:
+            prefix = " ".join(norm_target.split()[:2])
+            for sec_name, val in sec_lookup.items():
+                if sec_name.startswith(prefix):
+                    match = val
+                    break
+
+        if not match:
+            conn.execute(
+                "UPDATE high_value_targets SET market_signal = 'Private / Unmatched' WHERE recipient_name = ?;",
+                (recipient_name,),
+            )
+            continue
+
+        ticker, cik = match
+        try:
+            sub_resp = requests.get(
+                SEC_SUBMISSIONS_URL.format(cik=cik),
+                headers=SEC_HEADERS,
+                timeout=20,
+            )
+            sub_resp.raise_for_status()
+            recent = sub_resp.json().get("filings", {}).get("recent", {})
+            forms = recent.get("form", [])
+            dates = recent.get("filingDate", [])
+
+            form4_30d = sum(
+                1 for f, d in zip(forms, dates) if f == "4" and d >= cutoff_30d
+            )
+
+            if form4_30d >= 3:
+                signal = f"🚨 {form4_30d} Form 4s (30d) [{ticker}]"
+            elif form4_30d > 0:
+                signal = f"📊 {form4_30d} Form 4 (30d) [{ticker}]"
+            else:
+                signal = f"— No 30d Form 4 [{ticker}]"
+
+            conn.execute(
+                """
+                UPDATE high_value_targets
+                SET ticker = ?, market_signal = ?
+                WHERE recipient_name = ?;
+                """,
+                (ticker, signal, recipient_name),
+            )
+            updated_count += 1
+        except Exception as exc:
+            print(f"[SEC EDGAR] Lookup error for {recipient_name} ({ticker}): {exc}")
+
+    conn.commit()
+    print(f"[SEC EDGAR] Updated market signals for {updated_count} public contractor(s).")
+    return updated_count
 
 
 def _parse_rss_pubdate_iso(pub_date_str: str, fallback_iso: str) -> str:

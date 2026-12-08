@@ -411,6 +411,7 @@ def render_economic_risk_tab(
                 total_awards=("award_id", "count"),
                 total_obligations=("award_amount", "sum"),
                 primary_agency=("awarding_agency", "first"),
+                market_signal=("market_signal", "first"),
             )
             .sort_values(by="total_obligations", ascending=False)
         )
@@ -485,10 +486,17 @@ def render_economic_risk_tab(
         company_summary["Matched CVE Link"] = [res[0] for res in convergence_results]
         company_summary["Matched Stressor"] = [res[1] for res in convergence_results]
         company_summary["Matched Economic Espionage"] = [res[2] for res in convergence_results]
+
+        if "market_signal" in company_summary.columns:
+            company_summary["Market Signal"] = company_summary["market_signal"].fillna("—")
+        else:
+            company_summary["Market Signal"] = "—"
+
         company_summary["Indicator Count"] = (
             (company_summary["Matched CVE Link"] != "").astype(int)
             + (company_summary["Matched Stressor"] != "None").astype(int)
             + (company_summary["Matched Economic Espionage"] != "None").astype(int)
+            + company_summary["Market Signal"].astype(str).str.startswith("🚨").astype(int)
         )
 
         if rank_df is not None and not rank_df.empty and "trend_symbol" in rank_df.columns:
@@ -521,6 +529,7 @@ def render_economic_risk_tab(
             "Matched CVE Link",
             "Matched Stressor",
             "Matched Economic Espionage",
+            "Market Signal",
         ]
         available_cols = [c for c in desired_cols if c in company_summary.columns]
         display_targets = company_summary[available_cols].copy()
@@ -537,6 +546,7 @@ def render_economic_risk_tab(
                 "Matched CVE Link",
                 "Matched Stressor",
                 "Matched Economic Espionage",
+                "Market Signal",
             ],
             column_config={
                 "Trend": st.column_config.TextColumn("Trend"),
@@ -551,6 +561,7 @@ def render_economic_risk_tab(
                 "Matched Economic Espionage": st.column_config.TextColumn(
                     "Matched Economic Espionage"
                 ),
+                "Market Signal": st.column_config.TextColumn("Market Signal", width="medium"),
             },
         )
         company_summary["Obligations ($M)"] = (
