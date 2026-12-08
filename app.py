@@ -503,8 +503,8 @@ def render_economic_risk_tab(
         ]
         
         st.caption(
-            "Sources: Fused telemetry from USAspending.gov (Contract Obligations), "
-            "CISA KEV / NIST NVD (Exploited CVEs), and Google News RSS (Workforce Stressors & Economic Espionage Enforcement)"
+            "Entities are ranked first by total converged indicators (KEV CVE match, workforce stressor, "
+            "or economic espionage signal) and second by total federal obligations."
         )
 
     st.divider()
