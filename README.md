@@ -1,111 +1,95 @@
-# OSINT Fusion Workbench: Strategic Insider Threat & Economic Espionage Risk Dashboard
+# Corporate Risk & Insider Threat Convergence Dashboard
 
-An automated, zero-API-key open-source intelligence (OSINT) pipeline and decision-support workbench built to fuse multi-domain public telemetry into executive-ready risk assessments. 
+An automated Open-Source Intelligence (OSINT) dashboard that tracks corporate risk convergence across major federal contractors and technology enterprises. Built on **Python**, **SQLite**, and **Streamlit**, the platform ingests live public datasets, deduplicates developing news stories into velocity-ranked clusters, and cross-references financial exposure, cyber vulnerabilities, workforce stressors, economic espionage cases, and executive insider trading activity in a single Convergence Matrix.
 
-Rather than functioning as a generic cyber feed aggregator, this system models **strategic insider threat, economic espionage targeting, and technical vulnerability convergence**—demonstrating 0-to-1 analytical tradecraft, source separation, and automated data engineering.
-
-🔗 **Live Interactive Dashboard:** [https://osint-dashboard3.streamlit.app/]
+**Live Application:** [osint-dashboard3.streamlit.app](https://osint-dashboard3.streamlit.app/)
 
 ---
 
-## Analytical Tradecraft & Methodology
+## Analytical Methodology & Convergence Thesis
 
-The workbench applies structured intelligence tradecraft principles to separate raw data noise from actionable risk indicators:
+Traditional security and risk feeds operate in silos: vulnerability alerts live in one queue, financial and contract disclosures in another, and workforce or legal news in raw RSS streams. This dashboard operationalizes an **all-source convergence model** designed to highlight where technical exposure and organizational stress overlap:
 
-* **Multi-Source Fusion & Source Separation:** Ingests and normalizes three distinct public intelligence streams into a relational SQLite store (`data/threat_intel.db`):
-  1. **USAspending.gov API:** Tracks high-value federal R&D and defense contract awards across emerging technology verticals (Artificial Intelligence, Semiconductors, Quantum, Biotech, and Aerospace) to identify prime corporate targets for foreign intelligence collection and elicitation.
-  2. **Google News RSS (XML):** Captures organizational and workforce stress indicators (mass layoffs, corporate restructuring) alongside active trade-secret theft and economic espionage enforcement actions.
-  3. **CISA Known Exploited Vulnerabilities (KEV):** Monitors actively exploited technical attack surfaces and ransomware-linked vulnerabilities across enterprise and defense vendors.
-* **Token-Overlap Deduplication & Narrative Velocity:** News feeds routinely flood analysts with syndicated reprints and rewritten headlines covering the same underlying event. The ingestion engine strips outlet suffixes and stop words, extracts core content tokens, and consolidates stories sharing 3–4+ significant keywords into a single record—tracking total pickup volume (`# of Sources`) as a proxy for narrative velocity.
-* **Cross-Thread Entity Convergence:** Dynamically correlates high-value contract recipients against external news stressors and CISA KEV vendor advisories, surfacing entities experiencing simultaneous financial/workforce pressure, IP exposure, and active technical vulnerabilities (with direct NVD CVE linking).
-* **Deterministic Triage & Executive BLUF Synthesis:** Applies rule-based risk tiering (`TIER 1`–`TIER 3` corporate targeting; `CRITICAL`–`STANDARD` vulnerability priority) paired with an editable Bottom Line Up Front (BLUF) analyst assessment panel for executive briefings.
+1. **Financial Footprint (`USAspending.gov`):** Identifies high-value federal R&D and defense prime contractors by obligated award volume.
+2. **Technical Exposure (`CISA KEV`):** Maps active, known exploited vulnerabilities to vendor ecosystems.
+3. **Human & Organizational Stressors (`Google News RSS`):** Tracks layoffs, restructuring, executive departures, and workforce turbulence.
+4. **Economic Espionage & IP Theft (`Google News RSS`):** Monitors trade-secret litigation, insider theft, and foreign intelligence collection cases.
+5. **Market & Insider Signals (`SEC EDGAR`):** Resolves public contractors via the SEC `company_tickers.json` registry (including defense subsidiary parent-ticker resolution for entities such as Raytheon/`RTX` and HII/`HII`, while filtering private entities like SpaceX) and flags spikes in executive **Form 4** beneficial ownership filings over a trailing 30-day window.
+
+When multiple independent indicators converge on a single entity, the dashboard increments its composite **Indicator Count** to surface high-priority targets for deeper analyst review.
 
 ---
 
-## System Architecture
+## Signal-to-Noise Engineering & Story Velocity Ranking
 
-```text
-┌─────────────────────────┐     ┌─────────────────────────┐     ┌─────────────────────────┐
-│    USAspending.gov      │     │     Google News RSS     │     │        CISA KEV         │
-│  (Federal R&D/Defense)  │     │  (Stress & Espionage)   │     │   (Exploited CVEs)      │
-└────────────┬────────────┘     └────────────┬────────────┘     └────────────┬────────────┘
-             │                               │                               │
-             └───────────────────────────────┼───────────────────────────────┘
-                                             ▼
-                             ┌───────────────────────────────┐
-                             │           ingest.py           │
-                             │  • Automated GitHub Actions   │
-                             │  • Sector Classification      │
-                             │  • Token-Overlap Dedupe       │
-                             │  • Schema Self-Migration      │
-                             └───────────────┬───────────────┘
-                                             ▼
-                             ┌───────────────────────────────┐
-                             │     data/threat_intel.db      │
-                             │  (Normalized SQLite Storage)  │
-                             └───────────────┬───────────────┘
-                                             ▼
-                             ┌───────────────────────────────┐
-                             │            app.py             │
-                             │  • Interactive Streamlit UI   │
-                             │  • Cross-Thread Convergence   │
-                             │  • Clickable NVD/Source Links │
-                             │  • Live Analyst BLUF Panel    │
-                             └───────────────────────────────┘
+To prevent raw news feeds from flooding the interface with duplicate headlines, `ingest.py` normalizes headlines, clusters multi-outlet coverage of the same event, tracks source corroboration (`source_count`), and records cluster timestamps (`first_seen_utc`, `last_seen_utc`, and `last_run_increment`).
 
-```
+On the frontend, `apply_stressor_ranking` classifies and orders every story cluster across four velocity tiers:
 
-### Tech Stack
+| Tier | Badge | Criteria |
+| :--- | :--- | :--- |
+| **1. Breaking** | `🚨 Breaking` | First ingested or published within the last **24 hours** |
+| **2. Trending Up** | `▲` | Existing story cluster that added **new corroborating outlets** on the latest run |
+| **3. Steady** | `—` | Active story cluster updated within **48 hours** with no new outlet surge |
+| **4. Cooling** | `▼` | Older cluster with no new reporting activity in **over 48 hours** |
 
-* **Ingestion & NLP Normalization:** Python 3.11 (`requests`, `xml.etree.ElementTree`, `re`, `sqlite3`)
-* **Database Layer:** SQLite (`data/threat_intel.db`) with automated schema migration and `UPSERT` state management
-* **Frontend & Analytics:** Streamlit & Pandas (`st.dataframe` with custom `LinkColumn` regex formatting and dynamic column visibility controls)
-* **Automation / CI-CD:** GitHub Actions scheduled daily cron workflow (`Daily OSINT Feed Ingestion`) with zero external API keys or paid infrastructure
+Within each tier, clusters are ranked by **source corroboration count** (descending) and **recency** (descending) so multi-outlet developments consistently rise above single-source noise.
+
+---
+
+## Architecture & Tech Stack
+
+* **Data Ingestion (`ingest.py`):**
+  * Queries REST/JSON endpoints for **USAspending.gov**, **CISA Known Exploited Vulnerabilities (KEV)**, **SEC EDGAR** (`company_tickers.json` and `submissions/CIK*.json`), and targeted **Google News RSS** feeds.
+  * Normalizes entity names, strips corporate suffixes, applies parent-company overrides for defense subsidiaries, deduplicates story clusters, and migrates schema columns safely.
+* **Relational Storage (`data/threat_intel.db`):**
+  * **SQLite** database persisting `economic_targets`, `insider_risk_triggers`, `vulnerabilities`, and `entity_rank_history`.
+* **Interactive Frontend (`app.py`):**
+  * **Streamlit** multi-tab interface featuring cross-thread entity correlation, trend velocity badges, clickable publisher hyperlinks, and dynamic filtering.
 
 ---
 
 ## Repository Structure
 
 ```text
-├── .github/workflows/
-│   └── ingest.yml           # Automated daily GitHub Actions ingestion & commit workflow
+osint-dashboard/
+├── app.py                  # Streamlit frontend, Convergence Matrix, and velocity ranking UI
+├── ingest.py               # Automated ETL pipeline (USAspending, CISA KEV, RSS, SEC EDGAR)
 ├── data/
-│   └── threat_intel.db      # Self-updating SQLite database powering the live dashboard
-├── app.py                   # Multi-tab Streamlit workbench & cross-thread correlation UI
-├── ingest.py                # ETL pipeline, sector classifier, and token-overlap deduplicator
-├── requirements.txt         # Minimal Python dependencies (streamlit, pandas, requests)
-└── README.md                # System overview and analytical methodology
-
+│   └── threat_intel.db     # SQLite relational database storing normalized OSINT records
+└── requirements.txt        # Python dependencies
 ```
 
 ---
 
-## Local Setup & Execution
+## Running Locally
 
-To run the ingestion pipeline and dashboard locally:
+1. **Clone the repository:**
+   ```bash
+   git clone https://github.com/bartonhero/osint-dashboard.git
+   cd osint-dashboard
+   ```
 
-```bash
-# 1. Clone the repository
-git clone [https://github.com/b4rtong/osint-dashboard.git](https://github.com/b4rtong/osint-dashboard.git)
-cd osint-dashboard
+2. **Install dependencies:**
+   ```bash
+   pip install -r requirements.txt
+   ```
 
-# 2. Create a virtual environment and install dependencies
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-pip install -r requirements.txt
+3. **Run the ingestion pipeline to refresh `data/threat_intel.db`:**
+   ```bash
+   python ingest.py
+   ```
 
-# 3. Run the ingestion pipeline to populate SQLite
-python ingest.py
-
-# 4. Launch the Streamlit workbench
-streamlit run app.py
-
-```
+4. **Launch the Streamlit dashboard:**
+   ```bash
+   streamlit run app.py
+   ```
 
 ---
 
-## Disclaimer
+## Data Sources & Fair Use
 
-All data ingested and displayed by this application is derived exclusively from publicly available, unclassified open-source feeds (CISA, USAspending.gov, and public news RSS endpoints). Entity convergence indicators represent automated open-source correlation hypotheses for analytical triage and do not constitute formal attribution or legal findings.
-
-```
+* **USAspending.gov API:** Federal prime award obligations (public domain).
+* **CISA Known Exploited Vulnerabilities Catalog:** Federal cyber vulnerability advisories (public domain).
+* **SEC EDGAR Public JSON APIs:** Corporate CIK mappings and Form 4 filing metadata (accessed with compliant descriptive `User-Agent` headers).
+* **Google News RSS:** Aggregated public news headlines linked directly to original publishers.

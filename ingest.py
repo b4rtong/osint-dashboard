@@ -14,7 +14,7 @@ DB_PATH = Path("data/threat_intel.db")
 SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SEC_SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
 # SEC requires a descriptive User-Agent in "AppName ContactEmail" format
-SEC_HEADERS = {"User-Agent": "OSINT-Convergence-Dashboard barton.hero@gmail.com"}
+SEC_HEADERS = {"User-Agent": "OSINT-Convergence-Dashboard b4rtong@users.noreply.github.com"}
 
 TECH_SECTORS = {
     "Artificial Intelligence & Autonomy": ["artificial intelligence", "machine learning", "autonomous", "neural", "ai "],
@@ -514,12 +514,23 @@ def ingest_sec_edgar_signals(conn: sqlite3.Connection, now_utc: str) -> int:
     print(f"[SEC EDGAR] Checking Form 4 filings since {cutoff_30d}...")
     updated_count = 0
 
+    # Parent-company overrides for defense subsidiaries & private entities
+    parent_ticker_overrides: dict[str, tuple[str, str] | None] = {
+        "RAYTHEON": ("RTX", "0000101829"),
+        "HII MISSION": ("HII", "0001501585"),
+        "SPACE EXPLORATION": None,  # Private company (avoid matching SPCX ETF)
+    }
+
     for (recipient_name,) in targets:
         norm_target = _normalize_corp_name(recipient_name)
-        match = sec_lookup.get(norm_target)
-        match_type = "exact"
+        if norm_target in parent_ticker_overrides:
+            match = parent_ticker_overrides[norm_target]
+            match_type = "parent_override"
+        else:
+            match = sec_lookup.get(norm_target)
+            match_type = "exact"
 
-        if not match and len(norm_target.split()) >= 2:
+        if not match and norm_target not in parent_ticker_overrides and len(norm_target.split()) >= 2:
             prefix = " ".join(norm_target.split()[:2])
             for sec_name, val in sec_lookup.items():
                 if sec_name.startswith(prefix):
