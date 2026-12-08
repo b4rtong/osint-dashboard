@@ -456,7 +456,7 @@ def render_economic_risk_tab(
         ]
         available_cols = [c for c in desired_cols if c in company_summary.columns]
         display_targets = company_summary[available_cols].copy()
-
+        
         st.dataframe(
             display_targets,
             width="stretch",
@@ -502,6 +502,11 @@ def render_economic_risk_tab(
             ]
         ]
         
+        st.caption(
+            "Sources: Fused telemetry from USAspending.gov (Contract Obligations), "
+            "CISA KEV / NIST NVD (Exploited CVEs), and Google News RSS (Workforce Stressors & Economic Espionage Enforcement)"
+        )
+
     st.divider()
 
     # --- Live Insider Threat & Economic Espionage Trigger Feed ---
