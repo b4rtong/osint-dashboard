@@ -642,7 +642,7 @@ def render_economic_risk_tab(
                 f_triggers[f_triggers["signal_category"] == "Workforce Stress & Restructuring"]
             )
             display_stress = stress_df[
-                ["Trend", "Date First Seen", "tech_sector", "title", "source_count", "source_link"]
+                ["Trend", "title", "source_domain", "source_count", "source_link"]
             ]
             st.dataframe(
                 display_stress,
@@ -668,7 +668,7 @@ def render_economic_risk_tab(
                 f_triggers[f_triggers["signal_category"] == "Trade Secret & Espionage Enforcement"]
             )
             display_espionage = espionage_df[
-                ["Trend", "Date First Seen", "tech_sector", "title", "source_count", "source_link"]
+                ["Trend", "title", "source_domain", "source_count", "source_link"]
             ]
             st.dataframe(
                 display_espionage,
