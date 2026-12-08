@@ -456,7 +456,7 @@ def render_economic_risk_tab(
         ]
         available_cols = [c for c in desired_cols if c in company_summary.columns]
         display_targets = company_summary[available_cols].copy()
-        
+
         st.dataframe(
             display_targets,
             width="stretch",
@@ -501,35 +501,7 @@ def render_economic_risk_tab(
                 "primary_agency",
             ]
         ]
-        st.dataframe(
-            display_targets,
-            width="stretch",
-            hide_index=True,
-            column_order=[
-                "recipient_name",
-                "Obligations ($M)",
-                "Matched CVE Link",
-                "Matched Stressor",
-                "Matched Economic Espionage",
-            ],
-            column_config={
-                "recipient_name": st.column_config.TextColumn("Prime Target / Entity"),
-                "Obligations ($M)": st.column_config.TextColumn("Obligations"),
-                "Matched CVE Link": st.column_config.LinkColumn(
-                    "Matched CVE",
-                    display_text=r"https://nvd\.nist\.gov/vuln/detail/(CVE-\d+-\d+)",
-                ),
-                "Matched Stressor": st.column_config.TextColumn("Matched Stressor"),
-                "Matched Economic Espionage": st.column_config.TextColumn(
-                    "Matched Economic Espionage"
-                ),
-            },
-        )
-        st.caption(
-            "Sources: Fused telemetry from USAspending.gov (Contract Obligations), "
-            "CISA KEV / NIST NVD (Exploited CVEs), and Google News RSS (Workforce Stressors & Economic Espionage Enforcement)"
-        )
-
+        
     st.divider()
 
     # --- Live Insider Threat & Economic Espionage Trigger Feed ---
