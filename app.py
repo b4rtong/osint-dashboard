@@ -217,8 +217,9 @@ def apply_stressor_ranking(df: pd.DataFrame) -> pd.DataFrame:
     work["Date First Seen"] = first_seen.dt.strftime("%Y-%m-%d %H:%M UTC")
     work["_sort_ts"] = last_seen
 
+    base_urls = work["source_link"].astype(str).str.split("#", n=1).str[0]
     domain_col = work["source_domain"].fillna("Source").astype(str).str.strip()
-    work["source_link"] = work["source_link"].astype(str) + "#" + domain_col.map(urllib.parse.quote)
+    work["source_link"] = base_urls + "#" + domain_col
 
     return work.sort_values(
         by=["_tier_rank", "_sort_ts"],
@@ -607,7 +608,7 @@ def render_economic_risk_tab(
                     "source_count": st.column_config.NumberColumn("Sources", width="small"),
                     "source_link": st.column_config.LinkColumn(
                         "Source",
-                        display_text=r"#(.+)$",
+                        display_text=r"#([^#]+)$",
                         width="small",
                     ),
                 },
@@ -638,7 +639,7 @@ def render_economic_risk_tab(
                     "source_domain": st.column_config.TextColumn("Outlet", width="small"),
                     "source_link": st.column_config.LinkColumn(
                         "Source",
-                        display_text=r"#(.+)$",
+                        display_text=r"#([^#]+)$",
                         width="small",
                     ),
                 },
