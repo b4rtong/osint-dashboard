@@ -2,6 +2,7 @@ import sqlite3
 from pathlib import Path
 import pandas as pd
 import streamlit as st
+import urllib.parse
 
 DB_PATH = Path("data/threat_intel.db")
 
@@ -167,59 +168,6 @@ def render_cyber_tab(df: pd.DataFrame) -> None:
 
 
 def apply_stressor_ranking(df: pd.DataFrame) -> pd.DataFrame:
-    """Rank Workforce Stressors:
-    1. 🚨 Breaking: first_seen_utc within last 24 hours (newest first)
-    2. ▲ Trending Up: >24h old AND new article added on last ingest run (last_run_increment > 0)
-    3. — Steady: >24h old, no new articles last run, but active within last 48 hours
-    4. ▼ Cooling: no new articles added in last 48 hours
-    """
-    if df.empty:
-        return df
-
-    work = df.copy()
-    now = pd.Timestamp.now(tz="UTC")
-
-    first_seen = pd.to_datetime(
-        work.get("first_seen_utc", work.get("last_updated_utc")),
-        utc=True,
-        errors="coerce",
-    ).fillna(now)
-
-    last_seen = pd.to_datetime(
-        work.get("last_seen_utc", work.get("last_updated_utc")),
-        utc=True,
-        errors="coerce",
-    ).fillna(first_seen)
-
-    inc = pd.to_numeric(work.get("last_run_increment", 0), errors="coerce").fillna(0)
-
-    is_breaking = (now - first_seen) <= pd.Timedelta(hours=24)
-    is_stale_48h = (now - last_seen) > pd.Timedelta(hours=48)
-    is_trending_up = (~is_breaking) & (inc > 0)
-
-    def _classify(idx):
-        if is_breaking.loc[idx]:
-            return 1, "🚨 Breaking"
-        if is_trending_up.loc[idx]:
-            return 2, "▲"
-        if is_stale_48h.loc[idx]:
-            return 4, "▼"
-        return 3, "—"
-
-    classified = [_classify(i) for i in work.index]
-    work["_tier_rank"] = [c[0] for c in classified]
-    work["Trend"] = [c[1] for c in classified]
-    work["Date First Seen"] = first_seen.dt.strftime("%Y-%m-%d %H:%M UTC")
-    work["_sort_ts"] = last_seen
-
-    work = work.sort_values(
-        by=["_tier_rank", "_sort_ts"],
-        ascending=[True, False],
-    )
-    return work
-
-
-def apply_stressor_ranking(df: pd.DataFrame) -> pd.DataFrame:
     """Rank Workforce Stressors & Espionage Triggers:
     1. 🚨 Breaking: first_seen_utc within last 24 hours (newest first)
     2. ▲ Trending Up: >24h old AND new article added on last ingest run (last_run_increment > 0)
@@ -268,6 +216,9 @@ def apply_stressor_ranking(df: pd.DataFrame) -> pd.DataFrame:
     work["Trend"] = [c[1] for c in classified]
     work["Date First Seen"] = first_seen.dt.strftime("%Y-%m-%d %H:%M UTC")
     work["_sort_ts"] = last_seen
+
+    domain_col = work["source_domain"].fillna("Source").astype(str).str.strip()
+    work["source_link"] = work["source_link"].astype(str) + "#" + domain_col.map(urllib.parse.quote)
 
     return work.sort_values(
         by=["_tier_rank", "_sort_ts"],
@@ -654,7 +605,11 @@ def render_economic_risk_tab(
                     "tech_sector": st.column_config.TextColumn("Sector", width="medium"),
                     "title": st.column_config.TextColumn("Headline", width="large"),
                     "source_count": st.column_config.NumberColumn("Sources", width="small"),
-                    "source_link": st.column_config.LinkColumn("Source", display_text="Open"),
+                    "source_link": st.column_config.LinkColumn(
+                        "Source",
+                        display_text=r"#(.+)$",
+                        width="small",
+                    ),
                 },
             )
             st.caption(
@@ -680,7 +635,12 @@ def render_economic_risk_tab(
                     "tech_sector": st.column_config.TextColumn("Sector", width="medium"),
                     "title": st.column_config.TextColumn("Headline", width="large"),
                     "source_count": st.column_config.NumberColumn("Sources", width="small"),
-                    "source_link": st.column_config.LinkColumn("Source", display_text="Open"),
+                    "source_domain": st.column_config.TextColumn("Outlet", width="small"),
+                    "source_link": st.column_config.LinkColumn(
+                        "Source",
+                        display_text=r"#(.+)$",
+                        width="small",
+                    ),
                 },
             )
             st.caption(
