@@ -592,27 +592,38 @@ def render_economic_risk_tab(
             espionage_df = apply_stressor_ranking(
                 f_triggers[f_triggers["signal_category"] == "Trade Secret & Espionage Enforcement"]
             )
-            display_espionage = espionage_df[
-                ["Trend", "title", "source_count", "source_link"]
-            ]
-            st.dataframe(
-                display_espionage,
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "Trend": st.column_config.TextColumn("Trend", width="small"),
-                    "Date First Seen": st.column_config.TextColumn("First Seen", width="medium"),
-                    "tech_sector": st.column_config.TextColumn("Sector", width="medium"),
-                    "title": st.column_config.TextColumn("Headline", width="large"),
-                    "source_count": st.column_config.NumberColumn("Sources", width="small"),
-                    "source_domain": st.column_config.TextColumn("Outlet", width="small"),
-                    "source_link": st.column_config.LinkColumn(
-                        "LatestSource",
-                        display_text=r"#([^#]+)$",
-                        width="small",
-                    ),
-                },
-            )
+            if not espionage_df.empty:
+                for col, default in [
+                    ("Trend", "—"),
+                    ("source_count", 1),
+                    ("source_link", ""),
+                ]:
+                    if col not in espionage_df.columns:
+                        espionage_df[col] = default
+
+                display_espionage = espionage_df[
+                    ["Trend", "title", "source_count", "source_link"]
+                ]
+                st.dataframe(
+                    display_espionage,
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "Trend": st.column_config.TextColumn("Trend", width="small"),
+                        "Date First Seen": st.column_config.TextColumn("First Seen", width="medium"),
+                        "tech_sector": st.column_config.TextColumn("Sector", width="medium"),
+                        "title": st.column_config.TextColumn("Headline", width="large"),
+                        "source_count": st.column_config.NumberColumn("Sources", width="small"),
+                        "source_domain": st.column_config.TextColumn("Outlet", width="small"),
+                        "source_link": st.column_config.LinkColumn(
+                            "LatestSource",
+                            display_text=r"#([^#]+)$",
+                            width="small",
+                        ),
+                    },
+                )
+            else:
+                st.info("No espionage or IP theft triggers match the current filters.")
             st.caption(
                 "Source: Google News RSS (news.google.com) • "
                 "Deduplicated via content-token overlap clustering"
