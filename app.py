@@ -355,6 +355,9 @@ def render_economic_risk_tab(
     with col_left:
         st.markdown("#### Top 10 Most Lucrative Prime Targets (Federal R&D / Defense)")
         if not f_targets.empty:
+            if "market_signal" not in f_targets.columns:
+                f_targets = f_targets.copy()
+                f_targets["market_signal"] = "—"
             top_companies = (
                 f_targets.groupby("recipient_name", as_index=False)
                 .agg({"award_amount": "sum"})
@@ -405,6 +408,10 @@ def render_economic_risk_tab(
     # --- Cross-Thread Correlation Check ---
     st.markdown("#### Cross-Thread Convergence Matrix (High-Value Targets vs. External Risk Signals)")
     if not f_targets.empty:
+        if "market_signal" not in f_targets.columns:
+            f_targets = f_targets.copy()
+            f_targets["market_signal"] = "—"
+
         company_summary = (
             f_targets.groupby(["recipient_name", "tech_sector", "targeting_risk_tier"], as_index=False)
             .agg(
