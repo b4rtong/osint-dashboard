@@ -4,6 +4,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from email.utils import parsedate_to_datetime
 import requests
 
 CISA_KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
@@ -438,8 +439,47 @@ def ingest_economic_targets(conn: sqlite3.Connection, now_utc: str) -> int:
     return len(rows)
 
 
+def _parse_rss_pubdate_iso(pub_date_str: str, fallback_iso: str) -> str:
+    """Convert RSS pubDate (RFC 2822) into ISO-8601 UTC string for reliable sorting."""
+    if not pub_date_str:
+        return fallback_iso
+    try:
+        dt = parsedate_to_datetime(pub_date_str)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        else:
+            dt = dt.astimezone(timezone.utc)
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except Exception:
+        return fallback_iso
+
+
 def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
     """Query Google News RSS for workforce stress/layoff spikes and trade-secret/espionage cases."""
+    # Ensure schema has first_seen_utc, last_seen_utc, and last_run_increment
+    existing_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(insider_risk_triggers);").fetchall()
+    }
+    if "first_seen_utc" not in existing_cols:
+        conn.execute("ALTER TABLE insider_risk_triggers ADD COLUMN first_seen_utc TEXT;")
+        conn.execute(
+            "UPDATE insider_risk_triggers SET first_seen_utc = COALESCE(last_updated_utc, ?);",
+            (now_utc,),
+        )
+    if "last_seen_utc" not in existing_cols:
+        conn.execute("ALTER TABLE insider_risk_triggers ADD COLUMN last_seen_utc TEXT;")
+        conn.execute(
+            "UPDATE insider_risk_triggers SET last_seen_utc = COALESCE(last_updated_utc, ?);",
+            (now_utc,),
+        )
+    if "last_run_increment" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE insider_risk_triggers ADD COLUMN last_run_increment INTEGER DEFAULT 0;"
+        )
+
+    # Reset per-run increment counter so only stories with new articles this run show Trending Up
+    conn.execute("UPDATE insider_risk_triggers SET last_run_increment = 0;")
+
     queries = [
         (
             "Workforce Stress & Restructuring",
@@ -452,18 +492,28 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
     ]
 
     existing_rows = conn.execute(
-        "SELECT article_url, signal_category, title, source_count FROM insider_risk_triggers;"
+        """
+        SELECT article_url, signal_category, title, source_count,
+               COALESCE(published_utc, ''), COALESCE(last_seen_utc, '')
+        FROM insider_risk_triggers;
+        """
     ).fetchall()
+
     seen_stories: list[dict] = []
-    for url, cat, title, count in existing_rows:
+    for url, cat, title, count, pub_iso, last_seen in existing_rows:
         if title:
             seen_stories.append(
                 {
-                    "url": url,
+                    "orig_url": url,
+                    "latest_url": url,
+                    "latest_title": title,
+                    "latest_source": None,
+                    "latest_pub_iso": pub_iso,
                     "category": cat,
                     "tokens": extract_content_tokens(title),
                     "count": count or 1,
                     "increment": 0,
+                    "is_new_cluster": False,
                 }
             )
 
@@ -505,23 +555,37 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
                 if not source_name:
                     source_name = "News Source"
 
+            clean_title = clean_title.strip()
+            pub_iso = _parse_rss_pubdate_iso(pub_date, now_utc)
             tokens = extract_content_tokens(clean_title)
             if not tokens:
                 continue
 
             matched = find_matching_story(tokens, category, seen_stories)
             if matched is not None:
-                if link != matched["url"]:
+                # Only count as a new addition if the article URL differs from the stored latest URL
+                if link != matched["latest_url"] and link != matched["orig_url"]:
                     matched["increment"] += 1
+                    # Update link, headline, and outlet if this article is newer (or equal timestamp)
+                    if pub_iso >= (matched["latest_pub_iso"] or ""):
+                        matched["latest_url"] = link
+                        matched["latest_title"] = clean_title
+                        matched["latest_source"] = source_name
+                        matched["latest_pub_iso"] = pub_iso
                 continue
 
             sector = classify_tech_sector(clean_title)
             story_entry = {
-                "url": link,
+                "orig_url": link,
+                "latest_url": link,
+                "latest_title": clean_title,
+                "latest_source": source_name,
+                "latest_pub_iso": pub_iso,
                 "category": category,
                 "tokens": tokens,
                 "count": 1,
                 "increment": 0,
+                "is_new_cluster": True,
             }
             seen_stories.append(story_entry)
             new_rows.append(
@@ -529,30 +593,56 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
                     link,
                     category,
                     sector,
-                    clean_title.strip(),
+                    clean_title,
                     source_name,
                     1,
-                    pub_date,
-                    now_utc,
+                    pub_iso,
+                    now_utc,  # first_seen_utc
+                    now_utc,  # last_seen_utc
+                    now_utc,  # last_updated_utc
+                    0,        # last_run_increment
                 ]
             )
 
+    # Apply cluster updates for stories that gained new articles during this run
     for story in seen_stories:
         if story["increment"] > 0:
-            updated = False
-            for row in new_rows:
-                if row[0] == story["url"]:
-                    row[5] += story["increment"]
-                    updated = True
-                    break
-            if not updated:
+            if story["is_new_cluster"]:
+                for row in new_rows:
+                    if row[0] == story["orig_url"]:
+                        row[0] = story["latest_url"]
+                        row[3] = story["latest_title"]
+                        if story["latest_source"]:
+                            row[4] = story["latest_source"]
+                        row[5] += story["increment"]
+                        row[6] = story["latest_pub_iso"]
+                        row[10] = story["increment"]
+                        break
+            else:
                 conn.execute(
                     """
                     UPDATE insider_risk_triggers
-                    SET source_count = source_count + ?, last_updated_utc = ?
+                    SET article_url = ?,
+                        title = ?,
+                        source_domain = COALESCE(?, source_domain),
+                        source_count = source_count + ?,
+                        published_utc = ?,
+                        last_seen_utc = ?,
+                        last_updated_utc = ?,
+                        last_run_increment = ?
                     WHERE article_url = ?;
                     """,
-                    (story["increment"], now_utc, story["url"]),
+                    (
+                        story["latest_url"],
+                        story["latest_title"],
+                        story["latest_source"],
+                        story["increment"],
+                        story["latest_pub_iso"],
+                        now_utc,
+                        now_utc,
+                        story["increment"],
+                        story["orig_url"],
+                    ),
                 )
 
     if new_rows:
@@ -560,8 +650,9 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
             """
             INSERT INTO insider_risk_triggers (
                 article_url, signal_category, tech_sector, title,
-                source_domain, source_count, published_utc, last_updated_utc
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                source_domain, source_count, published_utc,
+                first_seen_utc, last_seen_utc, last_updated_utc, last_run_increment
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(article_url) DO UPDATE SET
                 signal_category = excluded.signal_category,
                 tech_sector = excluded.tech_sector,
@@ -569,7 +660,9 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
                 source_domain = excluded.source_domain,
                 source_count = excluded.source_count,
                 published_utc = excluded.published_utc,
-                last_updated_utc = excluded.last_updated_utc;
+                last_seen_utc = excluded.last_seen_utc,
+                last_updated_utc = excluded.last_updated_utc,
+                last_run_increment = excluded.last_run_increment;
             """,
             new_rows,
         )
@@ -583,8 +676,6 @@ def ingest_insider_triggers(conn: sqlite3.Connection, now_utc: str) -> int:
     conn.commit()
     print(f"[TRIGGERS] Pruned {deleted} stale trigger(s) older than 180 days.")
 
-
-    conn.commit()
     return len(new_rows)
 
 

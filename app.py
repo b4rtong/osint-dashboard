@@ -166,6 +166,115 @@ def render_cyber_tab(df: pd.DataFrame) -> None:
             st.info(f"**Required Action:** {record['required_action']}")
 
 
+def apply_stressor_ranking(df: pd.DataFrame) -> pd.DataFrame:
+    """Rank Workforce Stressors:
+    1. 🚨 Breaking: first_seen_utc within last 24 hours (newest first)
+    2. ▲ Trending Up: >24h old AND new article added on last ingest run (last_run_increment > 0)
+    3. — Steady: >24h old, no new articles last run, but active within last 48 hours
+    4. ▼ Cooling: no new articles added in last 48 hours
+    """
+    if df.empty:
+        return df
+
+    work = df.copy()
+    now = pd.Timestamp.now(tz="UTC")
+
+    first_seen = pd.to_datetime(
+        work.get("first_seen_utc", work.get("last_updated_utc")),
+        utc=True,
+        errors="coerce",
+    ).fillna(now)
+
+    last_seen = pd.to_datetime(
+        work.get("last_seen_utc", work.get("last_updated_utc")),
+        utc=True,
+        errors="coerce",
+    ).fillna(first_seen)
+
+    inc = pd.to_numeric(work.get("last_run_increment", 0), errors="coerce").fillna(0)
+
+    is_breaking = (now - first_seen) <= pd.Timedelta(hours=24)
+    is_stale_48h = (now - last_seen) > pd.Timedelta(hours=48)
+    is_trending_up = (~is_breaking) & (inc > 0)
+
+    def _classify(idx):
+        if is_breaking.loc[idx]:
+            return 1, "🚨 Breaking"
+        if is_trending_up.loc[idx]:
+            return 2, "▲"
+        if is_stale_48h.loc[idx]:
+            return 4, "▼"
+        return 3, "—"
+
+    classified = [_classify(i) for i in work.index]
+    work["_tier_rank"] = [c[0] for c in classified]
+    work["Trend"] = [c[1] for c in classified]
+    work["Date First Seen"] = first_seen.dt.strftime("%Y-%m-%d %H:%M UTC")
+    work["_sort_ts"] = last_seen
+
+    work = work.sort_values(
+        by=["_tier_rank", "_sort_ts"],
+        ascending=[True, False],
+    )
+    return work
+
+
+def apply_stressor_ranking(df: pd.DataFrame) -> pd.DataFrame:
+    """Rank Workforce Stressors & Espionage Triggers:
+    1. 🚨 Breaking: first_seen_utc within last 24 hours (newest first)
+    2. ▲ Trending Up: >24h old AND new article added on last ingest run (last_run_increment > 0)
+    3. — Steady: >24h old, no new articles last run, but active within last 48 hours
+    4. ▼ Cooling: no new articles added in last 48 hours
+    """
+    if df.empty:
+        return df
+
+    work = df.copy()
+    now = pd.Timestamp.now(tz="UTC")
+
+    fallback_series = (
+        work["last_updated_utc"]
+        if "last_updated_utc" in work.columns
+        else pd.Series(now, index=work.index)
+    )
+    first_raw = work["first_seen_utc"] if "first_seen_utc" in work.columns else fallback_series
+    last_raw = work["last_seen_utc"] if "last_seen_utc" in work.columns else first_raw
+
+    first_seen = pd.to_datetime(first_raw, utc=True, errors="coerce").fillna(now)
+    last_seen = pd.to_datetime(last_raw, utc=True, errors="coerce").fillna(first_seen)
+
+    inc_raw = (
+        work["last_run_increment"]
+        if "last_run_increment" in work.columns
+        else pd.Series(0, index=work.index)
+    )
+    inc = pd.to_numeric(inc_raw, errors="coerce").fillna(0)
+
+    is_breaking = (now - first_seen) <= pd.Timedelta(hours=24)
+    is_stale_48h = (now - last_seen) > pd.Timedelta(hours=48)
+    is_trending_up = (~is_breaking) & (inc > 0)
+
+    def _classify(idx):
+        if is_breaking.loc[idx]:
+            return 1, "🚨 Breaking"
+        if is_trending_up.loc[idx]:
+            return 2, "▲"
+        if is_stale_48h.loc[idx]:
+            return 4, "▼"
+        return 3, "—"
+
+    classified = [_classify(i) for i in work.index]
+    work["_tier_rank"] = [c[0] for c in classified]
+    work["Trend"] = [c[1] for c in classified]
+    work["Date First Seen"] = first_seen.dt.strftime("%Y-%m-%d %H:%M UTC")
+    work["_sort_ts"] = last_seen
+
+    return work.sort_values(
+        by=["_tier_rank", "_sort_ts"],
+        ascending=[True, False],
+    )
+
+
 def render_economic_risk_tab(
     targets_df: pd.DataFrame,
     triggers_df: pd.DataFrame,
@@ -529,22 +638,23 @@ def render_economic_risk_tab(
         t_left, t_right = st.columns(2)
         with t_left:
             st.markdown("**Organizational & Workforce Stressors (Layoffs / Restructuring)**")
-            stress_df = f_triggers[
-                f_triggers["signal_category"] == "Workforce Stress & Restructuring"
-            ][["tech_sector", "title", "source_count", "source_link"]]
+            stress_df = apply_stressor_ranking(
+                f_triggers[f_triggers["signal_category"] == "Workforce Stress & Restructuring"]
+            )
+            display_stress = stress_df[
+                ["Trend", "Date First Seen", "tech_sector", "title", "source_count", "source_link"]
+            ]
             st.dataframe(
-                stress_df,
-                width="stretch",
+                display_stress,
+                use_container_width=True,
                 hide_index=True,
-                column_order=["title", "source_count", "source_link"],
                 column_config={
-                    "tech_sector": st.column_config.TextColumn("Technology Sector"),
-                    "title": st.column_config.TextColumn("Headline"),
-                    "source_count": st.column_config.NumberColumn("# of Sources", format="%d"),
-                    "source_link": st.column_config.LinkColumn(
-                        "Source",
-                        display_text=r"#(.*)$",
-                    ),
+                    "Trend": st.column_config.TextColumn("Trend", width="small"),
+                    "Date First Seen": st.column_config.TextColumn("First Seen", width="medium"),
+                    "tech_sector": st.column_config.TextColumn("Sector", width="medium"),
+                    "title": st.column_config.TextColumn("Headline", width="large"),
+                    "source_count": st.column_config.NumberColumn("Sources", width="small"),
+                    "source_link": st.column_config.LinkColumn("Source", display_text="Open"),
                 },
             )
             st.caption(
@@ -553,23 +663,24 @@ def render_economic_risk_tab(
             )
 
         with t_right:
-            st.markdown("**Trade Secret Theft & Economic Espionage Enforcement**")
-            esp_df = f_triggers[
-                f_triggers["signal_category"] == "Trade Secret & Espionage Enforcement"
-            ][["tech_sector", "title", "source_count", "source_link"]]
+            st.markdown("**Trade Secret & Espionage Enforcement**")
+            espionage_df = apply_stressor_ranking(
+                f_triggers[f_triggers["signal_category"] == "Trade Secret & Espionage Enforcement"]
+            )
+            display_espionage = espionage_df[
+                ["Trend", "Date First Seen", "tech_sector", "title", "source_count", "source_link"]
+            ]
             st.dataframe(
-                esp_df,
-                width="stretch",
+                display_espionage,
+                use_container_width=True,
                 hide_index=True,
-                column_order=["title", "source_count", "source_link"],
                 column_config={
-                    "tech_sector": st.column_config.TextColumn("Technology Sector"),
-                    "title": st.column_config.TextColumn("Headline"),
-                    "source_count": st.column_config.NumberColumn("# of Sources", format="%d"),
-                    "source_link": st.column_config.LinkColumn(
-                        "Source",
-                        display_text=r"#(.*)$",
-                    ),
+                    "Trend": st.column_config.TextColumn("Trend", width="small"),
+                    "Date First Seen": st.column_config.TextColumn("First Seen", width="medium"),
+                    "tech_sector": st.column_config.TextColumn("Sector", width="medium"),
+                    "title": st.column_config.TextColumn("Headline", width="large"),
+                    "source_count": st.column_config.NumberColumn("Sources", width="small"),
+                    "source_link": st.column_config.LinkColumn("Source", display_text="Open"),
                 },
             )
             st.caption(
