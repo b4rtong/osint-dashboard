@@ -191,6 +191,13 @@ def apply_stressor_ranking(df: pd.DataFrame) -> pd.DataFrame:
     first_seen = pd.to_datetime(first_raw, utc=True, errors="coerce").fillna(now)
     last_seen = pd.to_datetime(last_raw, utc=True, errors="coerce").fillna(first_seen)
 
+    src_raw = (
+        work["source_count"]
+        if "source_count" in work.columns
+        else pd.Series(1, index=work.index)
+    )
+    work["_source_count_num"] = pd.to_numeric(src_raw, errors="coerce").fillna(1)
+
     inc_raw = (
         work["last_run_increment"]
         if "last_run_increment" in work.columns
@@ -222,8 +229,8 @@ def apply_stressor_ranking(df: pd.DataFrame) -> pd.DataFrame:
     work["source_link"] = base_urls + "#" + domain_col
 
     return work.sort_values(
-        by=["_tier_rank", "_sort_ts"],
-        ascending=[True, False],
+        by=["_tier_rank", "_source_count_num", "_sort_ts"],
+        ascending=[True, False, False],
     )
 
 
@@ -607,7 +614,7 @@ def render_economic_risk_tab(
                     "title": st.column_config.TextColumn("Headline", width="large"),
                     "source_count": st.column_config.NumberColumn("Sources", width="small"),
                     "source_link": st.column_config.LinkColumn(
-                        "Source",
+                        "Latest Source",
                         display_text=r"#([^#]+)$",
                         width="small",
                     ),
@@ -638,7 +645,7 @@ def render_economic_risk_tab(
                     "source_count": st.column_config.NumberColumn("Sources", width="small"),
                     "source_domain": st.column_config.TextColumn("Outlet", width="small"),
                     "source_link": st.column_config.LinkColumn(
-                        "Source",
+                        "LatestSource",
                         display_text=r"#([^#]+)$",
                         width="small",
                     ),
