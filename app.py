@@ -254,11 +254,11 @@ def render_economic_risk_tab(
     with st.container(border=True):
         st.markdown("#### Analyst BLUF Assessment (All-Source Synthesis)")
         default_bluf = (
-            "BLUF: Foreign intelligence and economic espionage collection risk remains highest across prime defense "
-            "and dual-use contractors holding concentrated R&D obligations in Artificial Intelligence, Aerospace, and "
-            "Semiconductors. Overlapping workforce restructuring indicators with high-value IP portfolios elevates "
-            "pre-departure insider exfiltration risk—warranting heightened DLP monitoring, exit-interview rigor, and "
-            "supply-chain vetting across Tier 1 targets."
+            "BLUF: BLUF: The biotechnology and life sciences sector is the primary area to watch for corporate " 
+            "espionage and insider risk convergence. Sustained federal R&D investment in dual-use biologics, genomic " 
+            "data, and medical countermeasures has made domestic biotech prime contractors high-value targets for " 
+            "state-sponsored IP theft, insider recruitment, and supply-chain disruption—compounded by sector-wide "
+            "R&D restructuring and heightened executive equity activity."
         )
         st.text_area(
             "Executive Takeaway (Editable live for briefings & portfolio walkthroughs):",
