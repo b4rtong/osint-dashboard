@@ -254,7 +254,7 @@ def render_economic_risk_tab(
     with st.container(border=True):
         st.markdown("#### Analyst BLUF Assessment (All-Source Synthesis)")
         default_bluf = (
-            "BLUF: BLUF: The biotechnology and life sciences sector is the primary area to watch for corporate " 
+            "BLUF: The biotechnology and life sciences sector is the primary area to watch for corporate " 
             "espionage and insider risk convergence. Sustained federal R&D investment in dual-use biologics, genomic " 
             "data, and medical countermeasures has made domestic biotech prime contractors high-value targets for " 
             "state-sponsored IP theft, insider recruitment, and supply-chain disruption—compounded by sector-wide "
@@ -348,62 +348,6 @@ def render_economic_risk_tab(
 
     st.divider()
 
-    # --- Visual Analytics: Top 10 Most Lucrative Targets & Emerging Tech Concentration ---
-    col_left, col_right = st.columns(2)
-
-
-    with col_left:
-        st.markdown("#### Top 10 Most Lucrative Prime Targets (Federal R&D / Defense)")
-        if not f_targets.empty:
-            if "market_signal" not in f_targets.columns:
-                f_targets = f_targets.copy()
-                f_targets["market_signal"] = "—"
-            top_companies = (
-                f_targets.groupby("recipient_name", as_index=False)
-                .agg({"award_amount": "sum"})
-                .sort_values(by="award_amount", ascending=False)
-                .head(10)
-            )
-            top_companies["Obligations ($M)"] = (top_companies["award_amount"] / 1e6).round(1)
-            st.bar_chart(
-                top_companies,
-                x="recipient_name",
-                y="Obligations ($M)",
-                width="stretch",
-            )
-            st.caption(
-                "Source: USAspending.gov Award Search API (api.usaspending.gov) • "
-                "Federal prime R&D & defense contracts (FY2025–FY2026)"
-            )
-        else:
-            st.info("No target awards match current filters.")
-
-    with col_right:
-        st.markdown("#### Emerging Technologies Driving Collection Interest")
-        if not f_targets.empty:
-            sector_obligations = (
-                f_targets.groupby("tech_sector", as_index=False)
-                .agg({"award_amount": "sum"})
-                .sort_values(by="award_amount", ascending=False)
-            )
-            sector_obligations["Obligations ($M)"] = (
-                sector_obligations["award_amount"] / 1e6
-            ).round(1)
-            st.bar_chart(
-                sector_obligations,
-                x="tech_sector",
-                y="Obligations ($M)",
-                width="stretch",
-            )
-            st.caption(
-                "Source: USAspending.gov Award Search API (api.usaspending.gov) • "
-                "Classified by emerging technology vertical"
-            )
-        else:
-            st.info("No target awards match current filters.")
-
-
-    st.divider()
 
     # --- Cross-Thread Correlation Check ---
     st.markdown("#### Cross-Thread Convergence Matrix (High-Value Targets vs. External Risk Signals)")
